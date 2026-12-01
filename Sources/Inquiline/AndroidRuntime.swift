@@ -430,11 +430,22 @@ final class AndroidRuntime {
         }
         guard !missing.isEmpty, missing.allSatisfy({ $0.range(of: "^[A-Za-z0-9_.]+$", options: .regularExpression) != nil })
         else { return }
+        // Each keeps the store that installed it: games check that Play Store did, and refuse to
+        // start when the installer is anything else.
+        var installers: [String: String] = [:]
+        for line in ((try? shell("pm list packages -i")) ?? "").split(separator: "\n") {
+            let parts = line.split(separator: " ").map(String.init)
+            guard parts.count >= 2, parts[0].hasPrefix("package:"), parts[1].hasPrefix("installer=") else { continue }
+            installers[String(parts[0].dropFirst(8))] = String(parts[1].dropFirst(10))
+        }
         var given = 0
         for package in missing {
-            let script = "paths=$(pm path \(package) | cut -d: -f2); s=$(pm install-create -r | grep -o \"[0-9]*\"); i=0; "
+            let installer = installers[package].flatMap { $0 == "null" ? nil : $0 }
+                .flatMap { $0.range(of: "^[A-Za-z0-9_.]+$", options: .regularExpression) != nil ? $0 : nil }
+            let script = "paths=$(pm path \(package) | cut -d: -f2); "
+                + "s=$(pm install-create -r\(installer.map { " -i \($0)" } ?? "") | grep -o '[0-9]*'); i=0; "
                 + "for f in $paths; do pm install-write -S $(stat -c %s $f) $s part$i $f >/dev/null; i=$((i+1)); done; pm install-commit $s"
-            if (try? shell("su 0 sh -c '\(script)'"))?.contains("Success") == true { given += 1 }
+            if (try? shell(script))?.contains("Success") == true { given += 1 }
         }
         AppLog.write("Apps given back permissions Android had left out: \(given) of \(missing.count)")
     }
