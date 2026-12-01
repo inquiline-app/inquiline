@@ -129,6 +129,7 @@ final class AndroidRuntime {
         letHelperHostWidgets()
         nameDevice()
         vibrateControllers()
+        DispatchQueue.global(qos: .utility).async { [self] in giveBackPermissions() }
         watchPackages()
         watchSleep()
         NotificationBridge.shared.start()
@@ -388,6 +389,54 @@ final class AndroidRuntime {
         // Its accelerometer is a game controller's, not the screen's: the screen doesn't turn with
         // it, as a tablet's on a stand with rotation locked doesn't. Apps still get the side they ask for.
         _ = try? shell("[ \"$(settings get system accelerometer_rotation)\" = 0 ] || settings put system accelerometer_rotation 0")
+    }
+
+    /// Android grants an app the normal permissions it asks for when the app is installed, and
+    /// only then: one defined by another app that comes back later (Play Store's license check,
+    /// Google Play services' push messages) stays missing until the app is installed again, and
+    /// the app then can't check its license or get its messages. Each app missing one is
+    /// installed again from its own files, in place, its data kept, as an update would; Android
+    /// grants it what it asks for then. Normal permissions only: Android always grants those.
+    private func giveBackPermissions() {
+        guard let defined = try? shell("dumpsys package permissions"),
+              let packages = try? shell("dumpsys package packages") else { return }
+        // Permission [name] (…): … prot=normal
+        var normal = Set<String>()
+        var current: String?
+        for line in defined.split(separator: "\n") {
+            let text = line.trimmingCharacters(in: .whitespaces)
+            if text.hasPrefix("Permission ["), let end = text.firstIndex(of: "]") {
+                current = String(text[text.index(text.startIndex, offsetBy: 12)..<end])
+            } else if text.hasPrefix("prot=normal"), let name = current {
+                normal.insert(name)
+            }
+        }
+        var missing: [String] = []
+        for block in packages.components(separatedBy: "\n  Package [").dropFirst() {
+            guard let name = block.split(separator: "]").first.map(String.init),
+                  let start = block.range(of: "install permissions:") else { continue }
+            let lines = block[start.upperBound...].split(separator: "\n")
+            // The section's lines are indented further than what follows it.
+            for line in lines {
+                let indent = line.prefix { $0 == " " }.count
+                if indent <= 4 { break }
+                let text = line.trimmingCharacters(in: .whitespaces)
+                if text.hasSuffix(": granted=false"),
+                   normal.contains(String(text.dropLast(": granted=false".count))) {
+                    missing.append(name)
+                    break
+                }
+            }
+        }
+        guard !missing.isEmpty, missing.allSatisfy({ $0.range(of: "^[A-Za-z0-9_.]+$", options: .regularExpression) != nil })
+        else { return }
+        var given = 0
+        for package in missing {
+            let script = "paths=$(pm path \(package) | cut -d: -f2); s=$(pm install-create -r | grep -o \"[0-9]*\"); i=0; "
+                + "for f in $paths; do pm install-write -S $(stat -c %s $f) $s part$i $f >/dev/null; i=$((i+1)); done; pm install-commit $s"
+            if (try? shell("su 0 sh -c '\(script)'"))?.contains("Success") == true { given += 1 }
+        }
+        AppLog.write("Apps given back permissions Android had left out: \(given) of \(missing.count)")
     }
 
     /// The name Android gives itself where a phone shows its own, set once from the old
