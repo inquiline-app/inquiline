@@ -54,18 +54,39 @@ cp "$VM/qemu/licenses/"* "$APP/Contents/Resources/licenses/"
 # What runs inside Android, and the list of everything with its source (THIRD-PARTY-NOTICES.md).
 cp Resources/Licenses/* THIRD-PARTY-NOTICES.md "$APP/Contents/Resources/licenses/"
 
-# The app isn't signed with a paid Apple certificate, so every part is signed ad hoc.
-find "$APP/Contents/Frameworks" -maxdepth 1 \( -name '*.framework' -o -name '*.dylib' \) -exec codesign --force --sign - {} \;
-# Sparkle, for updates, keeps its own signature: its helpers are signed by its makers.
+# Signed with Inquiline's Developer ID when this Mac has it, as Apple asks of apps from outside
+# the App Store: every part, inside out, with the hardened runtime and a secure timestamp, so
+# the release can be notarized and opens without Gatekeeper's warning. Without it, every part
+# is signed ad hoc, and the app with "Inquiline Code Signing" when there is one.
+DEVID=$(security find-identity -v -p codesigning | awk -F'"' '/"Developer ID Application: / { print $2; exit }')
+if [ -n "$DEVID" ]; then
+    SIGN=(--force --sign "$DEVID" --options runtime --timestamp)
+else
+    SIGN=(--force --sign -)
+fi
+find "$APP/Contents/Frameworks" -maxdepth 1 \( -name '*.framework' -o -name '*.dylib' \) -exec codesign "${SIGN[@]}" {} \;
+# Sparkle, for updates. With a Developer ID its helpers are signed again, in the order Sparkle's
+# documentation gives; ad hoc, it keeps its makers' signature.
 ditto .build/release/Sparkle.framework "$APP/Contents/Frameworks/Sparkle.framework"
-codesign --force --sign - --entitlements Resources/qemu.entitlements "$APP/Contents/MacOS/Inquiline Engine"
-# The app itself with Inquiline's own certificate, made on the Mac that builds it, when it has
-# one ("Inquiline Code Signing" in the login keychain): the Mac then knows each new version as
-# the same app and keeps what the user allowed it, as Accessibility for the phone's trackpad.
-# It isn't Apple's, so to Gatekeeper the app is as one signed ad hoc.
-IDENTITY=$(security find-identity -p codesigning | awk '/"Inquiline Code Signing"/ { print $2; exit }')
-[ -n "$IDENTITY" ] || echo "No Inquiline Code Signing certificate: signing ad hoc, so the Mac forgets what the user allowed"
-codesign --force --sign "${IDENTITY:--}" "$APP"
+if [ -n "$DEVID" ]; then
+    SPARKLE="$APP/Contents/Frameworks/Sparkle.framework/Versions/B"
+    codesign "${SIGN[@]}" "$SPARKLE/XPCServices/Installer.xpc"
+    codesign "${SIGN[@]}" --preserve-metadata=entitlements "$SPARKLE/XPCServices/Downloader.xpc"
+    codesign "${SIGN[@]}" "$SPARKLE/Autoupdate"
+    codesign "${SIGN[@]}" "$SPARKLE/Updater.app"
+    codesign "${SIGN[@]}" "$APP/Contents/Frameworks/Sparkle.framework"
+fi
+codesign "${SIGN[@]}" --entitlements Resources/qemu.entitlements "$APP/Contents/MacOS/Inquiline Engine"
+if [ -n "$DEVID" ]; then
+    codesign "${SIGN[@]}" --entitlements Resources/Inquiline.entitlements "$APP"
+else
+    # Inquiline's own certificate, made on the Mac that builds it: the Mac then knows each new
+    # version as the same app and keeps what the user allowed it.
+    IDENTITY=$(security find-identity -p codesigning | awk '/"Inquiline Code Signing"/ { print $2; exit }')
+    [ -n "$IDENTITY" ] || echo "No Developer ID or Inquiline Code Signing certificate: signing ad hoc, so the Mac forgets what the user allowed"
+    codesign --force --sign "${IDENTITY:--}" "$APP"
+fi
+codesign --verify --deep --strict "$APP"
 echo "Built $APP"
 
 VERSION=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Resources/Info.plist)
@@ -80,6 +101,14 @@ for option in "$@"; do
         # folder, to drag it onto.
         DMG="build/Inquiline-$VERSION-arm64.dmg"
         STAGE=build/dmg
+        # Apple notarizes the app, and its ticket is stapled to it, so it opens without a
+        # warning even offline, from the disk image or from an update.
+        if [ -n "$DEVID" ]; then
+            ditto -c -k --keepParent "$APP" build/notarize.zip
+            xcrun notarytool submit build/notarize.zip --keychain-profile inquiline-notary --wait
+            rm -f build/notarize.zip
+            xcrun stapler staple "$APP"
+        fi
         rm -rf "$STAGE" "$DMG" build/dmg-rw.dmg
         mkdir -p "$STAGE"
         ditto "$APP" "$STAGE/Inquiline.app"
@@ -107,6 +136,11 @@ APPLESCRIPT
         hdiutil detach -quiet "$MOUNT"
         hdiutil convert -quiet build/dmg-rw.dmg -format ULFO -o "$DMG"
         rm -rf "$STAGE" build/dmg-rw.dmg
+        if [ -n "$DEVID" ]; then
+            codesign --force --sign "$DEVID" --timestamp "$DMG"
+            xcrun notarytool submit "$DMG" --keychain-profile inquiline-notary --wait
+            xcrun stapler staple "$DMG"
+        fi
         echo "Packaged $DMG"
         ;;
     esac
