@@ -400,14 +400,14 @@ final class AndroidRuntime {
     private func giveBackPermissions() {
         guard let defined = try? shell("dumpsys package permissions"),
               let packages = try? shell("dumpsys package packages") else { return }
-        // Permission [name] (…): … prot=normal
+        // Permission [name] (…): then a line "… type=0 prot=normal|instant"
         var normal = Set<String>()
         var current: String?
         for line in defined.split(separator: "\n") {
             let text = line.trimmingCharacters(in: .whitespaces)
             if text.hasPrefix("Permission ["), let end = text.firstIndex(of: "]") {
                 current = String(text[text.index(text.startIndex, offsetBy: 12)..<end])
-            } else if text.hasPrefix("prot=normal"), let name = current {
+            } else if text.contains(" prot=normal") || text.hasPrefix("prot=normal"), let name = current {
                 normal.insert(name)
             }
         }
