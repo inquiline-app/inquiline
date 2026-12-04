@@ -194,6 +194,14 @@ Scripts/build-app.sh --dmg
 
 This writes `build/Inquiline.app` and the release disk image. `Scripts/make-appcast.sh` then adds it to `appcast.xml`, which [Sparkle](https://sparkle-project.org) reads to offer updates; it signs it with the update key in the Keychain. To try a first launch without touching your data, start the app with `INQUILINE_HOME` set to an empty folder with a short path, such as `/tmp/inquiline` (the VM's sockets are in it, and macOS limits socket paths to 104 characters). That copy keeps its apps in the folder too.
 
+## Support Inquiline
+
+Inquiline is free, and I make it in my spare time. If it's useful to you, you can [sponsor its development](https://github.com/sponsors/mehmedian).
+
+### Sponsors
+
+Thank you to everyone who supports Inquiline. Sponsors' names will be listed here.
+
 ## License
 
 Inquiline is licensed under the [Apache License 2.0](LICENSE). It includes open source software under other licenses, among them the GPL; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for the full list and where to get the source code.
