@@ -1,28 +1,3 @@
-import Foundation
-
-/// The page a phone opens from Inquiline's door (PhoneRemoteDoor): a controller, a touchpad
-/// and the assistant, for the app window in front on the Mac. One page, as the phone loads it
-/// from the Mac alone; it can live on the phone's home screen as an app.
-enum PhoneRemotePage {
-    /// `port` is the door's control socket; `macName` the Mac's name on the network, which stays
-    /// when the router gives the Mac another address.
-    static func html(port: Int, token: String, macName: String) -> String {
-        template
-            .replacingOccurrences(of: "{{PORT}}", with: String(port))
-            .replacingOccurrences(of: "{{TOKEN}}", with: token)
-            .replacingOccurrences(of: "{{NAME}}", with: macName)
-    }
-
-    /// For adding the page to a phone's home screen as an app of its own.
-    static func manifest(token: String) -> String {
-        """
-        {"name": "Inquiline Remote", "short_name": "Inquiline", "start_url": "/\(token)", "scope": "/\(token)",
-         "display": "fullscreen", "orientation": "any", "background_color": "#000000", "theme_color": "#000000",
-         "icons": [{"src": "/\(token)/icon.png", "sizes": "512x512", "type": "image/png"}]}
-        """
-    }
-
-    private static let template = #"""
 <!doctype html>
 <html lang="en">
 <head>
@@ -32,8 +7,8 @@ enum PhoneRemotePage {
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Inquiline">
-<link rel="manifest" href="/{{TOKEN}}/manifest.json">
-<link rel="apple-touch-icon" href="/{{TOKEN}}/icon.png">
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/icon.png">
 <meta name="theme-color" content="#000000">
 <title>Inquiline</title>
 <style>
@@ -208,20 +183,80 @@ enum PhoneRemotePage {
 <div id="gone"><div><div id="goneText">Not connected to your Mac.</div><button onclick="location.reload()">Try Again</button></div></div>
 <script>
 (() => {
-  const token = "{{TOKEN}}", macName = "{{NAME}}";
+  // The pairing code, from the address the Mac's QR code gave (after the #, which the browser
+  // never sends anywhere), kept for a home screen link that opens without it.
+  const given = location.hash.slice(1);
+  if (/^[0-9a-f]{32}$/.test(given)) localStorage.setItem("pairing", given);
+  const token = localStorage.getItem("pairing");
   const dot = document.getElementById("dot"), gone = document.getElementById("gone"), title = document.getElementById("title");
   // Inquiline says which windows there are and which is in front; the page works that one,
-  // over the window's own socket, and follows when another comes to the front.
-  let control, app = null, appPid = 0, ready = false;
-  function connect() {
-    control = new WebSocket("ws://" + location.hostname + ":{{PORT}}/");
-    control.onopen = () => control.send(JSON.stringify({ t: "hello", token }));
-    control.onmessage = e => {
-      const m = JSON.parse(e.data);
-      if (m.t === "apps") listApps(m.apps); else follow(m);
-    };
-    control.onclose = () => { closeApp(); gone.classList.add("on"); };
+  // over a channel of its own, and follows when another comes to the front.
+  //
+  // The page comes from the internet, over HTTPS, so the browser lets it use the phone's
+  // microphone and motion; the Mac is on the local network. The two meet at the page's server
+  // (a few messages, to set up WebRTC), then talk directly: one WebRTC connection to Inquiline,
+  // with a channel for Inquiline itself and one for the window in front, which Inquiline
+  // passes on to the window on the Mac.
+  let control, app = null, appPid = 0, ready = false, signal = null, doorPc = null;
+  // A data channel, as the page's sockets were: send, close, and readyState 1 while open.
+  function channelSocket(ch) {
+    const s = { send: d => { if (ch.readyState === "open") ch.send(d); }, close: () => ch.close(),
+      onopen: null, onmessage: null, onclose: null,
+      get readyState() { return ch.readyState === "open" ? 1 : ch.readyState === "connecting" ? 0 : 3; } };
+    ch.onopen = () => s.onopen && s.onopen();
+    ch.onmessage = e => s.onmessage && s.onmessage(e);
+    ch.onclose = () => s.onclose && s.onclose();
+    return s;
   }
+  async function connect() {
+    if (!token) {
+      document.getElementById("goneText").textContent = "Scan the QR code in an app window on your Mac.";
+      gone.classList.add("on");
+      return;
+    }
+    if (signal && signal.readyState <= 1) return;
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+    const room = [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join("");
+    const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/signal/" + room + "?role=phone");
+    signal = ws;
+    ws.onmessage = e => {
+      const m = JSON.parse(e.data);
+      if (m.t === "room") { if (!m.mac) macGone(); else if (!control || control.readyState !== 1) startDoor(); }
+      else if (m.t === "answer" && doorPc) doorPc.setRemoteDescription({ type: "answer", sdp: m.sdp }).catch(() => {});
+      else if (m.t === "candidate" && doorPc) doorPc.addIceCandidate({ candidate: m.cand, sdpMid: m.mid }).catch(() => {});
+    };
+    // The meeting point is only needed to set up; it may drop, and the page meets there again.
+    ws.onclose = () => { if (signal === ws) { signal = null; if (!document.hidden) setTimeout(connect, 2000); } };
+  }
+  function startDoor() {
+    if (doorPc) doorPc.close();
+    const pc = new RTCPeerConnection({ iceServers: [] });
+    doorPc = pc;
+    const ch = channelSocket(pc.createDataChannel("control"));
+    control = ch;
+    ch.onopen = () => { gone.classList.remove("on"); ch.send(JSON.stringify({ t: "hello", token })); };
+    ch.onmessage = e => {
+      const m = JSON.parse(e.data);
+      if (m.t === "apps") listApps(m.apps); else if (m.t === "icon") gotIcon(m); else follow(m);
+    };
+    ch.onclose = () => { if (control === ch) macGone(); };
+    pc.onicecandidate = e => {
+      if (e.candidate && signal && signal.readyState === 1)
+        signal.send(JSON.stringify({ t: "candidate", cand: e.candidate.candidate, mid: e.candidate.sdpMid }));
+    };
+    pc.createOffer().then(o => pc.setLocalDescription(o))
+      .then(() => signal && signal.send(JSON.stringify({ t: "offer", sdp: pc.localDescription.sdp }))).catch(() => {});
+  }
+  function macGone() {
+    closeApp();
+    control = null;
+    if (doorPc) { doorPc.close(); doorPc = null; }
+    gone.classList.add("on");
+  }
+  // Back from the lock screen or another app, the page meets the Mac again if it lost it.
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && (!control || control.readyState !== 1)) connect();
+  });
   function follow(s) {
     const w = (s.windows || []).find(w => w.pid === s.active);
     if (!w) { title.textContent = "Open an app on your Mac"; closeApp(); return; }
@@ -272,7 +307,8 @@ enum PhoneRemotePage {
   function openApp(w) {
     closeApp();
     appPid = w.pid;
-    const socket = new WebSocket("ws://" + location.hostname + ":" + w.port + "/");
+    if (!doorPc) return;
+    const socket = channelSocket(doorPc.createDataChannel("win:" + w.pid));
     app = socket;
     socket.onopen = () => {
       socket.send(JSON.stringify({ t: "hello", token: w.token })); ready = true; dot.classList.add("on"); send(true); startRtc(socket);
@@ -329,13 +365,18 @@ enum PhoneRemotePage {
     appsSheet.classList.add("on");
   };
   appsSheet.onclick = e => { if (e.target === appsSheet) appsSheet.classList.remove("on"); };
+  function gotIcon(m) {
+    for (const img of document.querySelectorAll("img[data-p]"))
+      if (img.dataset.p === m.p && m.d) img.src = "data:image/png;base64," + m.d;
+  }
   function listApps(apps) {
     grid.textContent = "";
     apps.forEach(a => {
       const item = document.createElement("div");
       item.className = "app";
       const icon = document.createElement("img");
-      icon.src = "/" + token + "/app-icon/" + encodeURIComponent(a.p);
+      icon.dataset.p = a.p;
+      if (control) control.send(JSON.stringify({ t: "icon", p: a.p }));
       icon.alt = "";
       const name = document.createElement("span");
       name.textContent = a.n;
@@ -713,20 +754,8 @@ enum PhoneRemotePage {
     }
   }, { capture: true });
 
-  // Opened at the Mac's numeric address, which the router may change, the page moves to the
-  // Mac's name when the phone finds it, so a home screen link keeps working.
-  if (macName && /^\d+\.\d+\.\d+\.\d+$/.test(location.hostname)) {
-    const abort = new AbortController();
-    setTimeout(() => abort.abort(), 1500);
-    fetch("http://" + macName + ":" + location.port + "/" + token + "/ping", { signal: abort.signal })
-      .then(r => { if (r.ok) location.replace("http://" + macName + ":" + location.port + location.pathname); else connect(); })
-      .catch(() => connect());
-  } else {
-    connect();
-  }
+  connect();
 })();
 </script>
 </body>
 </html>
-"""#
-}

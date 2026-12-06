@@ -6,12 +6,12 @@ import Network
 /// A phone on the same network as a remote for the app windows: a controller, a touchpad and
 /// the assistant, in its browser, with nothing to install. Nothing goes past the local network.
 ///
-/// The phone pairs once, from a QR code, with Inquiline itself (PhoneRemoteDoor), whose address
-/// stays the same, so the page can live on the phone's home screen. The page then works the
-/// window in front on the Mac: each window takes the phone's input itself, here, over its own
-/// WebSocket, and tells Inquiline where it listens through a file in Inquiline's folder, which
-/// only the user can read (`remote/<pid>.json`). The socket takes only a phone with the
-/// window's random code, which the phone gets from Inquiline once paired.
+/// The phone pairs once, from a QR code, with Inquiline itself (PhoneRemoteDoor), and the page
+/// can live on the phone's home screen. The page then works the window in front on the Mac:
+/// each window takes the phone's input itself, here, over its own WebSocket on the Mac's
+/// loopback, which Inquiline's door connects to for the phone, and tells Inquiline where it
+/// listens through a file in Inquiline's folder, which only the user can read
+/// (`remote/<pid>.json`). The socket takes only the window's random code.
 final class PhoneRemote {
     enum Input {
         /// The controller as it is now: sticks from -1 to 1 (down positive), triggers from 0
@@ -81,6 +81,8 @@ final class PhoneRemote {
             tcp.noDelay = true
             let parameters = NWParameters(tls: nil, tcp: tcp)
             parameters.defaultProtocolStack.applicationProtocols.insert(options, at: 0)
+            // Only Inquiline's door, on this Mac, connects: it passes the phone's channel on.
+            parameters.requiredInterfaceType = .loopback
             let socket = try NWListener(using: parameters)
             self.socket = socket
             socket.newConnectionHandler = { [weak self] in self?.accept($0) }
@@ -118,14 +120,14 @@ final class PhoneRemote {
         }
     }
 
-    /// The page's address, at Inquiline's door (PhoneRemoteDoor), by the Mac's address on the
-    /// network now; nil without a network, or before Inquiline listens.
+    /// The page's address on Inquiline's remote server, with the pairing code after the #,
+    /// which the phone's browser keeps to itself; nil without a network, or before Inquiline
+    /// made the code (PhoneRemoteDoor).
     static func pairingAddress() -> URL? {
-        guard let host = localAddress(),
-              let port = try? String(contentsOf: folder.appendingPathComponent("door"), encoding: .utf8),
+        guard localAddress() != nil,
               let token = try? String(contentsOf: folder.appendingPathComponent("pairing"), encoding: .utf8)
         else { return nil }
-        return URL(string: "http://\(host):\(port)/\(token)")
+        return URL(string: "https://\(PhoneRemoteDoor.server)/#\(token)")
     }
 
     /// The QR code for the page, for the camera of a phone.

@@ -35,7 +35,7 @@ Scan the QR code under the phone button and your phone becomes a remote, as Appl
 
 <p align="center"><img src="docs/images/window-on-phone.gif" width="720" alt="Asphalt runs in its Mac window; in front, a phone shows the same game full screen, and a tap on the phone opens the Special Events tab in both at once"></p>
 
-One key puts the app's window on your phone, full screen. It isn't a picture: touch it and you're playing, with every finger, and the sound moves to the phone too, so the Mac goes quiet. Swipe up with three fingers and it's back on your Mac. Nothing to install: the remote is a web page from your Mac.
+One key puts the app's window on your phone, full screen. It isn't a picture: touch it and you're playing, with every finger, and the sound moves to the phone too, so the Mac goes quiet. Swipe up with three fingers and it's back on your Mac. Nothing to install: the remote is a web page. Your phone and Mac only meet through Inquiline's server, then talk directly over your own Wi-Fi.
 
 ## Games, with keys and a mouse
 
