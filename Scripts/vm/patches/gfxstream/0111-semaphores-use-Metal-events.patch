@@ -1,0 +1,22 @@
+diff --git a/host/vulkan/vulkan_dispatch.cpp b/host/vulkan/vulkan_dispatch.cpp
+index 206fc8e..5a92208 100644
+--- a/host/vulkan/vulkan_dispatch.cpp
++++ b/host/vulkan/vulkan_dispatch.cpp
+@@ -187,13 +187,10 @@ static void initIcdPaths(bool forTesting) {
+             const char* logLevelValue = verboseLogs ? "4" : "1";
+             gfxstream::base::setEnvironmentVariable("MVK_CONFIG_LOG_LEVEL", logLevelValue);
+ 
+-            //  Limit MoltenVK to use single queue, as some older ANGLE versions
+-            //  expect this for -guest-angle to work.
+-            //  0: Limit Vulkan to a single queue, with no explicit semaphore
+-            //  synchronization, and use Metal's implicit guarantees that all operations
+-            //  submitted to a queue will give the same result as if they had been run in
+-            //  submission order.
+-            gfxstream::base::setEnvironmentVariable("MVK_CONFIG_VK_SEMAPHORE_SUPPORT_STYLE", "0");
++            //  Inquiline: semaphores stay MoltenVK's own, Metal events. The single queue
++            //  (style 0) was for older ANGLE versions; Android 15's ANGLE doesn't need it, and
++            //  with every app's work on one Metal queue the Mac's GPU refuses some of it
++            //  (Invalid Input), so apps such as Instagram draw nothing.
+ 
+             // TODO(b/364055067)
+             // MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS is not working correctly
