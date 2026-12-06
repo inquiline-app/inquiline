@@ -318,7 +318,11 @@
     };
     socket.onmessage = e => {
       const m = JSON.parse(e.data);
-      if (m.t === "state") { muted(m.muted); document.getElementById("recordKey").classList.toggle("on", !!m.recording); }
+      if (m.t === "state") {
+        muted(m.muted);
+        document.getElementById("recordKey").classList.toggle("on", !!m.recording);
+        if (typeof m.landscape === "boolean") appLandscape = m.landscape;
+      }
       else if (m.t === "player") document.getElementById("player").textContent = "Player " + m.n;
       else if (m.t.startsWith("screen-")) screenSignal(m, socket);
       else if (signaled) signaled(m);
@@ -759,11 +763,20 @@
   // steer and roll by tilting, as on a phone. On an iPhone, Safari asks once (Motion &
   // Orientation Access). Moves go over the fast channel, about 60 a second.
   const tiltKey = document.getElementById("tilt");
-  let tilting = false, lastMotion = 0, flip = 0, orient = null;
+  let tilting = false, lastMotion = 0, flip = 0, orient = null, appLandscape = null;
   function screenAngle() { return (screen.orientation ? screen.orientation.angle : window.orientation) || 0; }
-  // From the phone's own axes to its screen's as it is held, as Android turns its sensors'.
+  // The phone is held as the app is, as a phone game locks its screen: upright for an upright
+  // app, sideways for a sideways one, whichever way the page has turned while tilting (a
+  // phone tilted far turns the page, which must not turn the axes under the player).
+  function heldAngle() {
+    const a = ((screenAngle() % 360) + 360) % 360;
+    if (appLandscape === null) return a;
+    if (!appLandscape) return 0;
+    return a === 270 ? 270 : 90;
+  }
+  // From the phone's own axes to the app's screen's, as Android turns its sensors'.
   function toScreen(v) {
-    const a = screenAngle() * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
+    const a = heldAngle() * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
     return [v[0] * c - v[1] * s, v[0] * s + v[1] * c, v[2]];
   }
   function onOrientation(e) { if (e.beta != null && e.gamma != null) orient = e; }

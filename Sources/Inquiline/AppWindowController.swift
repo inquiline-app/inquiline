@@ -20,6 +20,7 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
         didSet {
             if displaySize != oldValue { shareScreen() }
             phoneInput.update(size: displaySize)
+            phoneRemote?.share(landscape: displaySize.width > displaySize.height)
         }
     }
     private let resolution: ScrcpySession.Resolution
@@ -1226,6 +1227,7 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
             if count == 0 { self.phoneInput.unplug() }
         }
         remote.share(muted: UserDefaults.standard.bool(forKey: mutedKey))
+        remote.share(landscape: displaySize.width > displaySize.height)
         phoneRemote = remote
         return remote
     }

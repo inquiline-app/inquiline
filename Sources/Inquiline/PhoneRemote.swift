@@ -372,6 +372,10 @@ final class PhoneRemote {
 
     func share(muted: Bool) { share("muted", muted) }
 
+    /// Whether the app's screen is landscape: Tilt takes the phone's axes as the app's, held
+    /// the way the app is, whichever way the page itself has turned.
+    func share(landscape: Bool) { share("landscape", landscape) }
+
     /// Whether the window is being recorded, which the phone's record key shows.
     func share(recording: Bool) { share("recording", recording) }
 
