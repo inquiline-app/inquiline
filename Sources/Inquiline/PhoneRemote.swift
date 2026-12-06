@@ -34,6 +34,9 @@ final class PhoneRemote {
         /// A screenshot, or recording started or stopped, as the window's own capture button.
         case screenshot, record
         case assistant
+        /// The phone's motion, as the phone Android thinks it is: acceleration in m/s² with
+        /// gravity, then rotation in rad/s, in Android's axes for the screen as the phone is held.
+        case motion(acceleration: [Float], rotation: [Float])
     }
 
     /// Called on the remote's own queue, straight from the network, as a finger's moves must
@@ -436,6 +439,15 @@ final class PhoneRemote {
             input = .record
         case "assistant":
             input = .assistant
+        case "motion":
+            // Tilt turned off: the phone Android thinks it is lies still and flat again.
+            if message["off"] as? Bool == true { input = .motion(acceleration: PhoneInput.flat, rotation: [0, 0, 0]); break }
+            func vector(_ name: String, limit: Float) -> [Float]? {
+                guard let values = message[name] as? [NSNumber], values.count == 3 else { return nil }
+                return values.map { max(min($0.floatValue, limit), -limit) }
+            }
+            guard let acceleration = vector("a", limit: 80), let rotation = vector("r", limit: 40) else { return }
+            input = .motion(acceleration: acceleration, rotation: rotation)
         default:
             return
         }
@@ -571,17 +583,29 @@ final class PhoneInput {
         plugged = []
     }
 
-    /// A player's phone is gone: its controller is unplugged, as one taken out.
+    /// A player's phone is gone: its controller is unplugged, as one taken out, and if it
+    /// tilted Android's phone, that lies flat again.
     func unplug(player: Int) {
         lock.lock(); defer { lock.unlock() }
+        if tilted {
+            tilted = false
+            session?.sendMotion(acceleration: Self.flat, rotation: [0, 0, 0])
+        }
         guard plugged.remove(player) != nil else { return }
         session?.sendHIDClose(id: Self.padID(player))
     }
+
+    /// A phone lying still on its back, as Android's sensors report with no motion.
+    static let flat: [Float] = [0, 0, 9.80665]
+    private var tilted = false
 
     func handle(_ input: PhoneRemote.Input) {
         lock.lock(); defer { lock.unlock() }
         guard let session else { return }
         switch input {
+        case let .motion(acceleration, rotation):
+            tilted = acceleration != Self.flat
+            session.sendMotion(acceleration: acceleration, rotation: rotation)
         case let .pad(lx, ly, rx, ry, lt, rt, buttons, hat, player):
             let active = buttons != 0 || hat != 0 || lt > 0 || rt > 0 || lx != 0 || ly != 0 || rx != 0 || ry != 0
             // Plugged in with the first use, so a phone used only as a touchpad isn't a controller.
