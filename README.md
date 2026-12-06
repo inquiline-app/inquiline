@@ -166,7 +166,7 @@ Each app you add appears in your Applications folder and in Launchpad; you can m
 - **Not for sensitive apps.** This preview's Android is a development build with root access, so don't use it for banking, payments or other sensitive accounts.
 - **Missing hardware:** no camera or vibration yet.
 - **Memory:** Android can use up to 12 GB on Macs with 16 GB or more, 4 GB on others, and gives back what it frees.
-- **Logs:** Inquiline, its engine and Android keep logs on your Mac, about 50 MB at most, for finding what went wrong. They stay there: only **Report a Problem…** gathers them, into a zip you can look at and send yourself, with your name, e-mail addresses, web addresses and numbers that could identify you taken out.
+- **Logs:** Inquiline, its engine and Android keep logs on your Mac, about 50 MB at most, for finding what went wrong. They stay there unless you send a report: **Report a Problem…**, or Send when Inquiline asks after a crash, gathers them into one zip, with your name, e-mail addresses, web addresses and numbers that could identify you taken out, and sends it to Inquiline's developer. Nothing is sent without you saying so, and reports are deleted after 30 days.
 
 Inquiline is an early preview: expect rough edges, and please report problems with **Report a Problem…** in the menu bar, or [open an issue](https://github.com/inquiline-app/inquiline/issues).
 

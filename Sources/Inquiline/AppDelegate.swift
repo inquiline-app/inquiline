@@ -68,6 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         if offerToMoveToApplications() { return }
         watchForRemoval()
         AppLog.write("Started \(ProblemReport.version) on \(ProblemReport.mac), \(ProblemReport.macOS)")
+        watchForCrashes()
         // The game controllers, read here alone for every app's window.
         SDLGamepads.shared.startHub()
         // A test copy (INQUILINE_HOME) never replaces itself.
@@ -331,18 +332,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
     }
 
     @objc private func reportProblem(_ sender: Any?) {
+        guard let note = askToSend(title: "Report a Problem",
+                                   text: "Say what happened, then Send. " + Self.whatIsSent) else { return }
+        sendReport(note: note, kind: "report")
+    }
+
+    private static let whatIsSent = "Inquiline sends its and Android's logs, crash reports and your Mac's model to Inquiline's "
+        + "developer. Your name, e-mail addresses, web addresses and numbers that could identify you are left out first. "
+        + "Reports are deleted after 30 days."
+
+    /// Asks with a box for what happened; nil if the user doesn't send.
+    private func askToSend(title: String, text: String, cancel: String = "Cancel") -> String? {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = text
+        let scroll = NSTextView.scrollableTextView()
+        scroll.frame = NSRect(x: 0, y: 0, width: 320, height: 90)
+        scroll.borderType = .bezelBorder
+        let box = scroll.documentView as! NSTextView
+        box.font = .systemFont(ofSize: NSFont.systemFontSize)
+        box.isRichText = false
+        alert.accessoryView = scroll
+        alert.addButton(withTitle: "Send")
+        alert.addButton(withTitle: cancel)
+        alert.window.initialFirstResponder = box
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        return box.string.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func sendReport(note: String, kind: String) {
         var zip: URL?
-        run("Gathering logs…", { zip = try ProblemReport.make() }, failure: "Couldn't make the report",
-            progress: "Inquiline's and Android's logs go into one file, with your name and other personal details taken out. This takes about half a minute.") { [self] in
-            if let zip { reportReady(zip) }
+        var code: String?
+        run("Sending a report…", { [note] in
+            zip = try ProblemReport.make(note: note)
+            do {
+                code = try ProblemReport.send(zip!, note: note, kind: kind)
+                try? FileManager.default.removeItem(at: zip!)
+            } catch {
+                AppLog.write("The report couldn't be sent: \(error.localizedDescription)")
+            }
+        }, failure: "Couldn't make the report",
+            progress: "Inquiline's and Android's logs go into one file, with your name and other personal details taken out, and are sent. This takes about half a minute.") { [self] in
+            if let code { reportSent(code) } else if let zip { reportReady(zip) }
         }
     }
 
+    private func reportSent(_ code: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Thank you, your report is sent"
+        alert.informativeText = "Its code is \(code). If you write about the problem on GitHub or Reddit, add the code, so it can be found."
+        alert.runModal()
+    }
+
+    /// When sending fails: the zip in Finder and the GitHub form to drag it into.
     private func reportReady(_ zip: URL) {
         NSApp.activate(ignoringOtherApps: true)
         NSWorkspace.shared.activateFileViewerSelecting([zip])
         let alert = NSAlert()
-        alert.messageText = "Your report is ready"
+        alert.messageText = "The report couldn't be sent"
         alert.informativeText = "Finder shows it: a zip with the logs of Inquiline and Android, crash reports and your Mac's model. "
             + "Your name, e-mail addresses, web addresses and numbers that could identify you are left out. "
             + "In the form that opens, say what happened, then drag the zip into it.\n\n"
@@ -350,6 +399,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         alert.addButton(withTitle: "Open Form")
         alert.addButton(withTitle: "Cancel")
         if alert.runModal() == .alertFirstButtonReturn { NSWorkspace.shared.open(ProblemReport.formURL()) }
+    }
+
+    // MARK: - Crashes
+
+    private static let crashesAskedKey = "CrashesAskedUntil"
+    private var crashWatch: DispatchSourceFileSystemObject?
+    private var askingAboutCrash = false
+
+    /// As a Mac asks to send a crash report to Apple: when Inquiline, its engine or one of its
+    /// apps crashed (macOS wrote a crash report for it), Inquiline asks once whether to send a
+    /// report. macOS's crash reports folder is watched while Inquiline runs; a crash of
+    /// Inquiline itself is found when it starts again.
+    private func watchForCrashes() {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: Self.crashesAskedKey) == nil { defaults.set(Date(), forKey: Self.crashesAskedKey) }
+        let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/DiagnosticReports")
+        let fd = open(folder.path, O_EVTONLY)
+        if fd >= 0 {
+            let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
+            source.setEventHandler { [weak self] in self?.askAboutCrashes() }
+            source.setCancelHandler { close(fd) }
+            source.resume()
+            crashWatch = source
+        }
+        askAboutCrashes()
+    }
+
+    private func askAboutCrashes() {
+        guard !askingAboutCrash, let since = UserDefaults.standard.object(forKey: Self.crashesAskedKey) as? Date else { return }
+        let crashes = ProblemReport.crashReports(since: since)
+        guard !crashes.isEmpty else { return }
+        UserDefaults.standard.set(Date(), forKey: Self.crashesAskedKey)
+        askingAboutCrash = true
+        defer { askingAboutCrash = false }
+        guard let note = askToSend(title: "Inquiline or one of its apps closed unexpectedly",
+                                   text: "Send a report, so it can be fixed? You can say what you were doing. " + Self.whatIsSent,
+                                   cancel: "Don't Send") else { return }
+        sendReport(note: note, kind: "crash")
     }
 
     @objc private func checkForUpdates(_ sender: Any?) {

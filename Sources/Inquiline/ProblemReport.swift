@@ -1,16 +1,17 @@
 import AppKit
 
-/// "Report a Problem…": gathers what helps find a problem into one zip the user can look at,
-/// then opens the GitHub form with their Mac filled in, to drag the zip into. Nothing is sent
-/// by Inquiline itself. Every log in it goes through `Private.redact`, so it holds what
-/// happened, not who the user is.
+/// "Report a Problem…", and the question after a crash: gathers what helps find a problem into
+/// one zip and, when the user says Send, sends it to Inquiline's report server (Server/reports),
+/// as a Mac sends a crash report to Apple. Nothing is sent without the user saying so. Every log
+/// in it goes through `Private.redact`, so it holds what happened, not who the user is. If the
+/// server can't be reached, the zip is shown in Finder with the GitHub form to drag it into.
 enum ProblemReport {
     static let form = "https://github.com/inquiline-app/inquiline/issues/new"
+    static let server = URL(string: "https://inquiline-reports.together-signal-x7k2.workers.dev/report")!
 
     /// Blocks while it reads Android's log, so call it off the main thread.
-    static func make() throws -> URL {
+    static func make(note: String = "") throws -> URL {
         let files = FileManager.default
-        let home = files.homeDirectoryForCurrentUser
         let logs = AppLog.folder
         let name = "Inquiline Report " + ISO8601DateFormatter.string(
             from: Date(), timeZone: .current, formatOptions: [.withFullDate, .withTime]).replacingOccurrences(of: ":", with: "")
@@ -19,6 +20,9 @@ enum ProblemReport {
         defer { try? files.removeItem(at: work.deletingLastPathComponent()) }
 
         try anonymized(info()).write(to: work.appendingPathComponent("mac.txt"), atomically: true, encoding: .utf8)
+        if !note.isEmpty {
+            try note.write(to: work.appendingPathComponent("note.txt"), atomically: true, encoding: .utf8)
+        }
         for log in ["inquiline.old.log", "inquiline.log", "engine.old.log", "engine.log"] {
             if let text = try? String(contentsOf: logs.appendingPathComponent(log), encoding: .utf8) {
                 try Private.redact(text).write(to: work.appendingPathComponent(log), atomically: true, encoding: .utf8)
@@ -26,22 +30,11 @@ enum ProblemReport {
         }
         androidLog(to: work.appendingPathComponent("android.log"))
         // macOS's crash reports of the last week, for Inquiline, its engine and its apps.
-        let reports = home.appendingPathComponent("Library/Logs/DiagnosticReports")
-        let weekAgo = Date().addingTimeInterval(-7 * 24 * 3600)
-        let crashes = ((try? files.contentsOfDirectory(at: reports, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
-            .filter { $0.pathExtension == "ips" }
-            .compactMap { url -> (URL, Date, String)? in
-                guard let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
-                      date > weekAgo, let text = try? String(contentsOf: url, encoding: .utf8),
-                      text.prefix(2000).contains("io.github.inquiline-app") || url.lastPathComponent.hasPrefix("Inquiline")
-                else { return nil }
-                return (url, date, text)
-            }
-            .sorted { $0.1 > $1.1 }.prefix(10)
+        let crashes = crashReports(since: Date().addingTimeInterval(-7 * 24 * 3600)).prefix(10)
         if !crashes.isEmpty {
             let folder = work.appendingPathComponent("crashes")
             try files.createDirectory(at: folder, withIntermediateDirectories: true)
-            for (url, _, text) in crashes {
+            for (url, text) in crashes {
                 try anonymized(text).write(to: folder.appendingPathComponent(url.lastPathComponent), atomically: true, encoding: .utf8)
             }
         }
@@ -60,6 +53,46 @@ enum ProblemReport {
         ditto.waitUntilExit()
         guard ditto.terminationStatus == 0 else { throw RuntimeError("Couldn't make the report's zip.") }
         return zip
+    }
+
+    /// macOS's crash reports newer than `date`, for Inquiline, its engine and its apps; newest first.
+    static func crashReports(since date: Date) -> [(URL, String)] {
+        let reports = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/DiagnosticReports")
+        return ((try? FileManager.default.contentsOfDirectory(at: reports, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
+            .filter { $0.pathExtension == "ips" }
+            .compactMap { url -> (URL, Date, String)? in
+                guard let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+                      modified > date, let text = try? String(contentsOf: url, encoding: .utf8),
+                      text.prefix(2000).contains("io.github.inquiline-app") || url.lastPathComponent.hasPrefix("Inquiline")
+                else { return nil }
+                return (url, modified, text)
+            }
+            .sorted { $0.1 > $1.1 }.map { ($0.0, $0.2) }
+    }
+
+    /// Sends the zip to the report server and returns the report's code. Blocks, so call it off
+    /// the main thread.
+    static func send(_ zip: URL, note: String, kind: String) throws -> String {
+        var request = URLRequest(url: server, timeoutInterval: 120)
+        request.httpMethod = "POST"
+        request.setValue("application/zip", forHTTPHeaderField: "Content-Type")
+        let headers = ["Version": version, "Mac": mac, "macOS": macOS, "Kind": kind, "Note": String(note.prefix(160))]
+        for (name, value) in headers {
+            request.setValue(value.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "", forHTTPHeaderField: "X-Inquiline-" + name)
+        }
+        let body = try Data(contentsOf: zip)
+        var result: Result<String, Error> = .failure(RuntimeError("The report server didn't answer."))
+        let done = DispatchSemaphore(value: 0)
+        URLSession.shared.uploadTask(with: request, from: body) { data, response, error in
+            defer { done.signal() }
+            if let error { result = .failure(error); return }
+            guard (response as? HTTPURLResponse)?.statusCode == 200, let data,
+                  let answer = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let code = answer["code"] as? String
+            else { result = .failure(RuntimeError("The report server refused the report.")); return }
+            result = .success(code)
+        }.resume()
+        done.wait()
+        return try result.get()
     }
 
     /// Android's log as it keeps it on its disk (AndroidRuntime.keepLogs), oldest first; if it
