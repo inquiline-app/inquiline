@@ -1,0 +1,75 @@
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKSync.mm b/MoltenVK/MoltenVK/GPUObjects/MVKSync.mm
+index b15e6b8..4fc0226 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKSync.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKSync.mm
+@@ -19,6 +19,19 @@
+ #include "MVKSync.h"
+ #include "MVKFoundation.h"
+ 
++// Inquiline: a queue's MTLCommandBuffers don't retain what they use, so an event whose Vulkan
++// semaphore or event is destroyed while a command buffer that waits on or signals it is still
++// pending (as gfxstream's guests do with semaphores they exported as sync files) left the
++// command buffer with a freed MTLEvent: IOGPU rejects it ("Invalid eIOGPUKernelCommands enum
++// (command_id=0)", kIOGPUCommandBufferCallbackErrorInvalidInput) or the GPU waits on it until it
++// times out, and the Mac then ignores every app's GPU work. The event now lives until the
++// command buffer completes.
++static void mvkKeepUntilCompleted(id<MTLCommandBuffer> mtlCmdBuff, id<MTLEvent> mtlEvent) {
++	if ( !mtlCmdBuff || !mtlEvent ) { return; }
++	[mtlEvent retain];
++	[mtlCmdBuff addCompletedHandler: ^(id<MTLCommandBuffer>) { [mtlEvent release]; }];
++}
++
+ using namespace std;
+ 
+ 
+@@ -116,11 +129,11 @@
+ #pragma mark MVKSemaphoreMTLEvent
+ 
+ void MVKSemaphoreMTLEvent::encodeWait(id<MTLCommandBuffer> mtlCmdBuff, uint64_t) {
+-	if (mtlCmdBuff) { [mtlCmdBuff encodeWaitForEvent: _mtlEvent value: _mtlEventValue++]; }
++	if (mtlCmdBuff) { mvkKeepUntilCompleted(mtlCmdBuff, _mtlEvent); [mtlCmdBuff encodeWaitForEvent: _mtlEvent value: _mtlEventValue++]; }
+ }
+ 
+ void MVKSemaphoreMTLEvent::encodeSignal(id<MTLCommandBuffer> mtlCmdBuff, uint64_t) {
+-	if (mtlCmdBuff) { [mtlCmdBuff encodeSignalEvent: _mtlEvent value: _mtlEventValue]; }
++	if (mtlCmdBuff) { mvkKeepUntilCompleted(mtlCmdBuff, _mtlEvent); [mtlCmdBuff encodeSignalEvent: _mtlEvent value: _mtlEventValue]; }
+ }
+ 
+ uint64_t MVKSemaphoreMTLEvent::deferSignal() {
+@@ -128,6 +141,7 @@
+ }
+ 
+ void MVKSemaphoreMTLEvent::encodeDeferredSignal(id<MTLCommandBuffer> mtlCmdBuff, uint64_t deferToken) {
++	mvkKeepUntilCompleted(mtlCmdBuff, _mtlEvent);
+ 	[mtlCmdBuff encodeSignalEvent: _mtlEvent value: deferToken];
+ }
+ 
+@@ -195,11 +209,13 @@
+ 
+ // Nil mtlCmdBuff will do nothing.
+ void MVKTimelineSemaphoreMTLEvent::encodeWait(id<MTLCommandBuffer> mtlCmdBuff, uint64_t value) {
++	mvkKeepUntilCompleted(mtlCmdBuff, _mtlEvent);
+ 	[mtlCmdBuff encodeWaitForEvent: _mtlEvent value: value];
+ }
+ 
+ // Nil mtlCmdBuff will do nothing.
+ void MVKTimelineSemaphoreMTLEvent::encodeSignal(id<MTLCommandBuffer> mtlCmdBuff, uint64_t value) {
++	mvkKeepUntilCompleted(mtlCmdBuff, _mtlEvent);
+ 	[mtlCmdBuff encodeSignalEvent: _mtlEvent value: value];
+ }
+ 
+@@ -329,12 +345,14 @@
+ 
+ void MVKEventNative::encodeSignal(id<MTLCommandBuffer> mtlCmdBuff, bool status) {
+ 	if (isSet() != status) {
++		mvkKeepUntilCompleted(mtlCmdBuff, _mtlEvent);
+ 		[mtlCmdBuff encodeSignalEvent: _mtlEvent value: _mtlEvent.signaledValue + 1];
+ 	}
+ }
+ 
+ void MVKEventNative::encodeWait(id<MTLCommandBuffer> mtlCmdBuff) {
+ 	if ( !isSet() ) {
++		mvkKeepUntilCompleted(mtlCmdBuff, _mtlEvent);
+ 		[mtlCmdBuff encodeWaitForEvent: _mtlEvent value: _mtlEvent.signaledValue + 1];
+ 	}
+ }

@@ -1,0 +1,32 @@
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm b/MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm
+index dec4b45..4ddeaf3 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm
+@@ -251,20 +251,22 @@
+ 		getDevice()->stopAutoGPUCapture(MVK_CONFIG_AUTO_GPU_CAPTURE_SCOPE_DEVICE);
+ 		getDevice()->markLost(markPhysicalDeviceLoss);
+ 	}
+-	reportResult(vkErr, (markDeviceLoss ? MVK_CONFIG_LOG_LEVEL_ERROR : MVK_CONFIG_LOG_LEVEL_WARNING),
++	// Inquiline: every failed command buffer is an error, also when the device resumes, so the log
++	// names the work the Mac's GPU refused.
++	reportResult(vkErr, MVK_CONFIG_LOG_LEVEL_ERROR,
+ 				 "%s VkDevice after MTLCommandBuffer \"%s\" execution failed (code %li): %s",
+ 				 (markDeviceLoss ? "Lost" : "Resumed"),
+ 				 (mtlCmdBuff.label ? mtlCmdBuff.label.UTF8String : ""),
+ 				 mtlCmdBuff.error.code, mtlCmdBuff.error.localizedDescription.UTF8String);
+ 
+ 	if (NSArray<id<MTLCommandBufferEncoderInfo>>* mtlEncInfo = mtlCmdBuff.error.userInfo[MTLCommandBufferEncoderInfoErrorKey]) {
+-		MVKLogInfo("Encoders for %p \"%s\":", mtlCmdBuff, mtlCmdBuff.label ? mtlCmdBuff.label.UTF8String : "");
++		MVKLogError("Encoders for %p \"%s\":", mtlCmdBuff, mtlCmdBuff.label ? mtlCmdBuff.label.UTF8String : "");
+ 		for (id<MTLCommandBufferEncoderInfo> enc in mtlEncInfo) {
+-			MVKLogInfo(" - %s: %s", enc.label.UTF8String, mvkStringFromMTLCommandEncoderErrorState(enc.errorState));
++			MVKLogError(" - %s: %s", enc.label.UTF8String, mvkStringFromMTLCommandEncoderErrorState(enc.errorState));
+ 			if (enc.debugSignposts.count > 0) {
+-				MVKLogInfo("   Debug signposts:");
++				MVKLogError("   Debug signposts:");
+ 				for (NSString* signpost in enc.debugSignposts) {
+-					MVKLogInfo("    - %s", signpost.UTF8String);
++					MVKLogError("    - %s", signpost.UTF8String);
+ 				}
+ 			}
+ 		}
