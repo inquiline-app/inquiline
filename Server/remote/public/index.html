@@ -189,6 +189,9 @@
   const given = location.hash.slice(1);
   if (/^[0-9a-f]{32}$/.test(given)) localStorage.setItem("pairing", given);
   const token = localStorage.getItem("pairing");
+  // The address keeps the code too, so Add to Home Screen saves it with the page: a home screen
+  // app has storage of its own on iPhone and would open unpaired otherwise.
+  if (token && location.hash !== "#" + token) history.replaceState(null, "", "/#" + token);
   const dot = document.getElementById("dot"), gone = document.getElementById("gone"), title = document.getElementById("title");
   // Inquiline says which windows there are and which is in front; the page works that one,
   // over a channel of its own, and follows when another comes to the front.

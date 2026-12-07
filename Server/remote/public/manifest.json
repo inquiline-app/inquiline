@@ -1,3 +1,2 @@
-{"name": "Inquiline Remote", "short_name": "Inquiline", "start_url": "/", "scope": "/",
- "display": "fullscreen", "orientation": "any", "background_color": "#000000", "theme_color": "#000000",
- "icons": [{"src": "/icon.png", "sizes": "512x512", "type": "image/png"}]}
+{"name": "Inquiline Remote", "short_name": "Inquiline", 
+ "scope": "/", "display": "fullscreen", "orientation": "any", "background_color": "#000000", "theme_color": "#000000", "icons": [{"src": "/icon.png", "sizes": "512x512", "type": "image/png"}]}
