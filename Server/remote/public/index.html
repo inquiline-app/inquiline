@@ -39,7 +39,7 @@
   main { flex: 1; position: relative; }
   section { position: absolute; inset: 0; display: none; }
   section.on { display: block; }
-  footer { display: flex; align-items: center; justify-content: center; gap: 28px; padding: 14px 16px 18px; }
+  footer { display: flex; align-items: center; justify-content: center; gap: 18px; padding: 14px 16px 18px; }
   footer .round { width: 64px; height: 64px; }
   footer #back { width: 84px; height: 84px; }
   body.pad footer { display: none; }
@@ -173,6 +173,7 @@
     <button class="round" id="typeKey" aria-label="Type"><svg viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg></button></section>
 </main>
 <footer>
+  <button class="round" id="mic" aria-label="Microphone"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg></button>
   <button class="round" data-k="mute" aria-label="Sound"><svg viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path class="waves" d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/><path class="cross" style="display:none" d="M16 9.5l5 5M21 9.5l-5 5"/></svg></button>
   <button class="round" id="back" data-k="back" aria-label="Back"><svg viewBox="0 0 24 24" style="width:36%;height:36%"><path d="M15 4.5L7.5 12l7.5 7.5"/></svg></button>
   <button class="round" data-k="playpause" aria-label="Play or Pause"><svg viewBox="0 0 24 24"><path d="M4.5 6v12l7-6z"/><path d="M15 6.5v11M19.5 6.5v11"/></svg></button>
@@ -201,6 +202,7 @@
   // (a few messages, to set up WebRTC), then talk directly: one WebRTC connection to Inquiline,
   // with a channel for Inquiline itself and one for the window in front, which Inquiline
   // passes on to the window on the Mac.
+  let micSender = null, micTrack = null;
   let control, app = null, appPid = 0, ready = false, signal = null, doorPc = null;
   // A data channel, as the page's sockets were: send, close, and readyState 1 while open.
   function channelSocket(ch) {
@@ -238,7 +240,15 @@
     doorPc = pc;
     const ch = channelSocket(pc.createDataChannel("control"));
     control = ch;
-    ch.onopen = () => { gone.classList.remove("on"); ch.send(JSON.stringify({ t: "hello", token })); };
+    // The microphone, offered from the start and silent until its key turns it on, so turning
+    // it on needs no new offer.
+    micSender = pc.addTransceiver("audio", { direction: "sendonly" }).sender;
+    if (micTrack) micSender.replaceTrack(micTrack).catch(() => {});
+    ch.onopen = () => {
+      gone.classList.remove("on");
+      ch.send(JSON.stringify({ t: "hello", token }));
+      if (micTrack) ch.send(JSON.stringify({ t: "mic", on: true }));
+    };
     ch.onmessage = e => {
       const m = JSON.parse(e.data);
       if (m.t === "apps") listApps(m.apps); else if (m.t === "icon") gotIcon(m); else follow(m);
@@ -827,6 +837,30 @@
         if (m === "granted") setTilt(true);
         else alert("Tilt needs your phone's motion. Allow Motion & Orientation Access for this page in your browser's settings, then try again.");
       }).catch(() => {});
+  };
+
+  // The microphone: Android hears the phone, as a phone hears a headset, while the key is on.
+  // The browser cancels the remote's own sound and the room's noise, as in a call.
+  const micKey = document.getElementById("mic");
+  function micOff() {
+    if (micTrack) { micTrack.stop(); micTrack = null; }
+    if (micSender) micSender.replaceTrack(null).catch(() => {});
+    micKey.classList.remove("on");
+    if (control && control.readyState === 1) control.send(JSON.stringify({ t: "mic", on: false }));
+  }
+  micKey.onclick = () => {
+    buzz();
+    if (micTrack) { micOff(); return; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+    navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } })
+      .then(stream => {
+        micTrack = stream.getAudioTracks()[0];
+        micTrack.onended = micOff;
+        micKey.classList.add("on");
+        if (micSender) micSender.replaceTrack(micTrack).catch(() => {});
+        if (control && control.readyState === 1) control.send(JSON.stringify({ t: "mic", on: true }));
+      })
+      .catch(() => alert("The microphone needs your permission. Allow Microphone for this page in your browser's settings, then try again."));
   };
 
   connect();

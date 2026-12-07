@@ -244,6 +244,8 @@ final class PhoneRemoteDoor {
             if let package = m["p"] as? String, apps.contains(where: { $0.package == package }) {
                 DispatchQueue.main.async { self.onLaunch?(package) }
             }
+        case "mic":
+            PhoneMicrophone.shared.turn(on: m["on"] as? Bool == true, phone: peer.phone)
         default:
             break
         }
@@ -266,6 +268,8 @@ private final class DoorPeer {
     private weak var door: PhoneRemoteDoor?
     private let queue: DispatchQueue
     private var controlChannel: Int32 = -1
+    /// The phone's microphone, when its page sends it (PhoneMicrophone).
+    private var micTrack: Int32 = -1
     /// Each window channel: its socket to the window on the Mac, and the window's code.
     private var windowLinks: [Int32: (connection: NWConnection, token: String)] = [:]
     private var pointer: UnsafeMutableRawPointer { Unmanaged.passUnretained(self).toOpaque() }
@@ -318,6 +322,22 @@ private final class DoorPeer {
                 peer.onDoor { _ in peer.channelClosed(channel) }
             }
             peer.onDoor { _ in peer.opened(channel, label: name) }
+        }
+        // The page offers its microphone from the start, silent until its key turns it on.
+        rtcSetTrackCallback(pc) { _, track, user in
+            guard let user else { return }
+            let peer = Unmanaged<DoorPeer>.fromOpaque(user).takeUnretainedValue()
+            rtcSetUserPointer(track, user)
+            rtcChainRtcpReceivingSession(track)
+            rtcSetMessageCallback(track) { _, message, size, user in
+                guard let user, let message, size > 0 else { return }
+                let peer = Unmanaged<DoorPeer>.fromOpaque(user).takeUnretainedValue()
+                let packet = Data(bytes: message, count: Int(size))
+                peer.onDoor { _ in
+                    if peer.trusted { PhoneMicrophone.shared.received(rtp: packet, phone: peer.phone) }
+                }
+            }
+            peer.onDoor { _ in peer.micTrack = track }
         }
         rtcSetRemoteDescription(pc, offer, "offer")
     }
@@ -434,7 +454,8 @@ private final class DoorPeer {
 
     func close() {
         // No callback may reach this peer once it's gone.
-        for channel in Array(windowLinks.keys) + [controlChannel] where channel >= 0 { rtcSetUserPointer(channel, nil) }
+        for channel in Array(windowLinks.keys) + [controlChannel, micTrack] where channel >= 0 { rtcSetUserPointer(channel, nil) }
+        PhoneMicrophone.shared.turn(on: false, phone: phone)
         windowLinks.values.forEach { $0.connection.cancel() }
         windowLinks = [:]
         guard pc >= 0 else { return }

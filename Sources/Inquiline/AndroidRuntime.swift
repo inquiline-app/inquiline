@@ -61,6 +61,8 @@ final class AndroidRuntime {
     private var disk: URL { vmHome.appendingPathComponent("disk.raw") }
     /// Where gfxstream in the VM process hands app windows their frames (FrameRenderer).
     var framesSocket: URL { vmHome.appendingPathComponent("frames.sock") }
+    /// Where a phone's microphone reaches the engine (PhoneMicrophone).
+    var phoneMicSocket: URL { vmHome.appendingPathComponent("phone-mic.sock") }
 
     // MARK: - VM lifecycle
 
@@ -917,6 +919,7 @@ final class AndroidRuntime {
         env["DYLD_FALLBACK_LIBRARY_PATH"] = contents.appendingPathComponent("Frameworks").path
         env["DYLD_INSERT_LIBRARIES"] = contents.appendingPathComponent("Frameworks/libmemory-release.dylib").path
         env["INQUILINE_FRAMES_SOCKET"] = framesSocket.path
+        env["INQUILINE_PHONE_MIC"] = phoneMicSocket.path
         env.merge(VideoDecoders.shared.environment) { $1 }
         // The storage's "0", Android's first user's, is the Mac's Android folder (QEMU patch 0107).
         env["INQUILINE_STORAGE"] = AndroidFiles.folder.path

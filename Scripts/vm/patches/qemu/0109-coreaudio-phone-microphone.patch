@@ -1,0 +1,325 @@
+--- a/audio/coreaudio.m
++++ b/audio/coreaudio.m
+@@ -26,6 +26,8 @@
+ #include <CoreAudio/CoreAudio.h>
+ #include <AudioToolbox/AudioToolbox.h>
+ #include <pthread.h>            /* pthread_X */
++#include <sys/socket.h>
++#include <sys/un.h>
+ 
+ #include "qemu/main-loop.h"
+ #include "qemu/module.h"
+@@ -679,8 +681,209 @@
+     AudioQueueRef queue;
+     AudioQueueBufferRef buffers[COREAUDIO_IN_BUFFERS];
+     bool running;
++    bool queue_started;     /* under phone_mic_lock */
+ } CoreaudioVoiceIn;
++
++/*
++ * A phone as the microphone, as a headset becomes one when it connects: while
++ * Inquiline says a phone's microphone is on, the guest records from it, and
++ * the Mac's input stays closed. Inquiline sends datagrams to the socket named
++ * by INQUILINE_PHONE_MIC: "O" (on), "F" (off), or "P" and 32-bit float mono
++ * samples at 48 kHz, converted here to the guest's format.
++ */
++static pthread_mutex_t phone_mic_lock = PTHREAD_MUTEX_INITIALIZER;
++static CoreaudioVoiceIn *phone_mic_voice;
++static bool phone_mic_on;
++static AudioConverterRef phone_mic_converter;
+ 
++/* Adds captured frames for the guest; called with buf_mutex held. */
++static void in_write(CoreaudioVoiceIn *core, const uint8_t *src, size_t len)
++{
++    HWVoiceIn *hw = &core->hw;
++
++    while (len) {
++        size_t n;
++
++        if (hw->pending_emul == hw->size_emul) {
++            /* the guest is behind: drop the oldest frames */
++            size_t drop = MIN(len, hw->size_emul);
++            hw->pending_emul -= drop;
++        }
++        n = MIN(len, MIN(hw->size_emul - hw->pos_emul,
++                         hw->size_emul - hw->pending_emul));
++        memcpy((uint8_t *)hw->buf_emul + hw->pos_emul, src, n);
++        hw->pending_emul += n;
++        hw->pos_emul = (hw->pos_emul + n) % hw->size_emul;
++        len -= n;
++        src += n;
++    }
++}
++
++/*
++ * The Mac's input runs while the guest records and no phone is the
++ * microphone. Called with phone_mic_lock held, never buf_mutex: stopping waits
++ * for the queue's callback, which takes buf_mutex.
++ */
++static void in_queue_update(CoreaudioVoiceIn *core)
++{
++    bool want = core->running && !phone_mic_on;
++    OSStatus status;
++    int i;
++
++    if (want == core->queue_started) {
++        return;
++    }
++    core->queue_started = want;
++    if (want) {
++        /* a stop leaves the buffers out of the queue */
++        for (i = 0; i < COREAUDIO_IN_BUFFERS; i++) {
++            if (core->buffers[i]) {
++                AudioQueueEnqueueBuffer(core->queue, core->buffers[i], 0, NULL);
++            }
++        }
++        status = AudioQueueStart(core->queue, NULL);
++        if (status != noErr) {
++            coreaudio_logerr(status, "Could not start recording");
++        }
++    } else {
++        AudioQueueStop(core->queue, true);
++    }
++}
++
++typedef struct {
++    const float *samples;
++    UInt32 frames;
++} PhoneMicInput;
++
++static OSStatus phone_mic_supply(AudioConverterRef converter, UInt32 *packets,
++                                 AudioBufferList *data,
++                                 AudioStreamPacketDescription **descs,
++                                 void *opaque)
++{
++    PhoneMicInput *input = opaque;
++
++    if (!input->frames) {
++        *packets = 0;
++        return 1; /* all given: the converter keeps the rest for next time */
++    }
++    data->mBuffers[0].mData = (void *)input->samples;
++    data->mBuffers[0].mDataByteSize = input->frames * sizeof(float);
++    data->mBuffers[0].mNumberChannels = 1;
++    *packets = input->frames;
++    input->frames = 0;
++    return noErr;
++}
++
++/* Samples from the phone, for the guest. Called with phone_mic_lock held. */
++static void phone_mic_samples(const float *samples, UInt32 frames)
++{
++    CoreaudioVoiceIn *core = phone_mic_voice;
++    HWVoiceIn *hw;
++    PhoneMicInput input = { samples, frames };
++    AudioBufferList out;
++    UInt32 out_frames;
++    void *buf;
++
++    if (!core || !core->running) {
++        return;
++    }
++    hw = &core->hw;
++    if (!phone_mic_converter) {
++        AudioStreamBasicDescription from = {
++            .mSampleRate = 48000,
++            .mFormatID = kAudioFormatLinearPCM,
++            .mFormatFlags = kLinearPCMFormatFlagIsFloat |
++                            kLinearPCMFormatFlagIsPacked,
++            .mBytesPerPacket = sizeof(float),
++            .mFramesPerPacket = 1,
++            .mBytesPerFrame = sizeof(float),
++            .mChannelsPerFrame = 1,
++            .mBitsPerChannel = 32,
++        };
++        AudioStreamBasicDescription to = from;
++        to.mSampleRate = hw->info.freq;
++        to.mBytesPerPacket = to.mBytesPerFrame = hw->info.bytes_per_frame;
++        to.mChannelsPerFrame = hw->info.nchannels;
++        if (AudioConverterNew(&from, &to, &phone_mic_converter) != noErr) {
++            phone_mic_converter = NULL;
++            return;
++        }
++    }
++    out_frames = (UInt32)((uint64_t)frames * hw->info.freq / 48000) + 64;
++    buf = g_malloc(out_frames * hw->info.bytes_per_frame);
++    out.mNumberBuffers = 1;
++    out.mBuffers[0].mNumberChannels = hw->info.nchannels;
++    out.mBuffers[0].mDataByteSize = out_frames * hw->info.bytes_per_frame;
++    out.mBuffers[0].mData = buf;
++    AudioConverterFillComplexBuffer(phone_mic_converter, phone_mic_supply,
++                                    &input, &out_frames, &out, NULL);
++    pthread_mutex_lock(&core->buf_mutex);
++    in_write(core, buf, out_frames * hw->info.bytes_per_frame);
++    pthread_mutex_unlock(&core->buf_mutex);
++    g_free(buf);
++}
++
++static void *phone_mic_thread(void *opaque)
++{
++    int fd = (int)(intptr_t)opaque;
++    static uint8_t packet[65536];
++
++    for (;;) {
++        ssize_t n = recv(fd, packet, sizeof(packet), 0);
++
++        if (n <= 0) {
++            if (n < 0 && errno == EINTR) {
++                continue;
++            }
++            return NULL;
++        }
++        pthread_mutex_lock(&phone_mic_lock);
++        if (packet[0] == 'O' || packet[0] == 'F') {
++            phone_mic_on = packet[0] == 'O';
++            if (phone_mic_converter) {
++                AudioConverterReset(phone_mic_converter);
++            }
++            if (phone_mic_voice) {
++                in_queue_update(phone_mic_voice);
++            }
++        } else if (packet[0] == 'P' && phone_mic_on) {
++            float samples[16384];
++            UInt32 frames = MIN((n - 1) / sizeof(float), 16384);
++
++            memcpy(samples, packet + 1, frames * sizeof(float));
++            phone_mic_samples(samples, frames);
++        }
++        pthread_mutex_unlock(&phone_mic_lock);
++    }
++}
++
++/* The socket, once, when the guest's input first comes up. */
++static void phone_mic_listen(void)
++{
++    static bool tried;
++    const char *path = getenv("INQUILINE_PHONE_MIC");
++    struct sockaddr_un addr = { .sun_family = AF_UNIX };
++    pthread_t thread;
++    int fd;
++
++    if (tried || !path || strlen(path) >= sizeof(addr.sun_path)) {
++        return;
++    }
++    tried = true;
++    strcpy(addr.sun_path, path);
++    unlink(path);
++    fd = socket(AF_UNIX, SOCK_DGRAM, 0);
++    if (fd < 0) {
++        return;
++    }
++    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0 ||
++        pthread_create(&thread, NULL, phone_mic_thread, (void *)(intptr_t)fd)) {
++        close(fd);
++        return;
++    }
++    pthread_detach(thread);
++}
++
+ /* called on the queue's own thread, without BQL. */
+ static void in_queue_callback(void *opaque, AudioQueueRef queue,
+                               AudioQueueBufferRef buffer,
+@@ -688,28 +891,12 @@
+                               const AudioStreamPacketDescription *descs)
+ {
+     CoreaudioVoiceIn *core = opaque;
+-    HWVoiceIn *hw = &core->hw;
+     const uint8_t *src = buffer->mAudioData;
+     size_t len = buffer->mAudioDataByteSize;
+ 
+     pthread_mutex_lock(&core->buf_mutex);
+-    if (core->running) {
+-        while (len) {
+-            size_t n;
+-
+-            if (hw->pending_emul == hw->size_emul) {
+-                /* the guest is behind: drop the oldest frames */
+-                size_t drop = MIN(len, hw->size_emul);
+-                hw->pending_emul -= drop;
+-            }
+-            n = MIN(len, MIN(hw->size_emul - hw->pos_emul,
+-                             hw->size_emul - hw->pending_emul));
+-            memcpy((uint8_t *)hw->buf_emul + hw->pos_emul, src, n);
+-            hw->pending_emul += n;
+-            hw->pos_emul = (hw->pos_emul + n) % hw->size_emul;
+-            len -= n;
+-            src += n;
+-        }
++    if (core->running && !phone_mic_on) {
++        in_write(core, src, len);
+     }
+     pthread_mutex_unlock(&core->buf_mutex);
+ 
+@@ -794,50 +981,50 @@
+     hw->size_emul = hw->samples * hw->info.bytes_per_frame;
+     hw->buf_emul = g_malloc(hw->size_emul);
+     hw->pos_emul = hw->pending_emul = 0;
++
++    pthread_mutex_lock(&phone_mic_lock);
++    phone_mic_voice = core;
++    if (phone_mic_converter) {
++        /* the guest's format may differ from the last voice's */
++        AudioConverterDispose(phone_mic_converter);
++        phone_mic_converter = NULL;
++    }
++    pthread_mutex_unlock(&phone_mic_lock);
++    phone_mic_listen();
+     return 0;
+ }
+ 
+ static void coreaudio_enable_in(HWVoiceIn *hw, bool enable)
+ {
+     CoreaudioVoiceIn *core = (CoreaudioVoiceIn *)hw;
+-    OSStatus status;
+ 
+     if (enable == core->running) {
+         return;
+     }
++    pthread_mutex_lock(&phone_mic_lock);
++    pthread_mutex_lock(&core->buf_mutex);
++    core->running = enable;
+     if (enable) {
+-        int i;
+-
+-        pthread_mutex_lock(&core->buf_mutex);
+-        core->running = true;
+         hw->pos_emul = hw->pending_emul = 0;
+-        pthread_mutex_unlock(&core->buf_mutex);
+-        /* a stop leaves the buffers out of the queue */
+-        for (i = 0; i < COREAUDIO_IN_BUFFERS; i++) {
+-            if (core->buffers[i]) {
+-                AudioQueueEnqueueBuffer(core->queue, core->buffers[i], 0, NULL);
+-            }
+-        }
+-        status = AudioQueueStart(core->queue, NULL);
+-        if (status != noErr) {
+-            coreaudio_logerr(status, "Could not start recording");
+-        }
+-    } else {
+-        pthread_mutex_lock(&core->buf_mutex);
+-        core->running = false;
+-        pthread_mutex_unlock(&core->buf_mutex);
+-        AudioQueueStop(core->queue, true);
+     }
++    pthread_mutex_unlock(&core->buf_mutex);
++    in_queue_update(core);
++    pthread_mutex_unlock(&phone_mic_lock);
+ }
+ 
+ static void coreaudio_fini_in(HWVoiceIn *hw)
+ {
+     CoreaudioVoiceIn *core = (CoreaudioVoiceIn *)hw;
+ 
++    pthread_mutex_lock(&phone_mic_lock);
++    if (phone_mic_voice == core) {
++        phone_mic_voice = NULL;
++    }
+     pthread_mutex_lock(&core->buf_mutex);
+     core->running = false;
+     pthread_mutex_unlock(&core->buf_mutex);
+-    AudioQueueStop(core->queue, true);
++    in_queue_update(core);
++    pthread_mutex_unlock(&phone_mic_lock);
+     AudioQueueDispose(core->queue, true);
+     core->queue = NULL;
+     pthread_mutex_destroy(&core->buf_mutex);
