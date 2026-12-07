@@ -79,6 +79,41 @@ final class PhoneRemoteDoor {
         room = task
         task.resume()
         listen(task)
+        ping(task)
+    }
+
+    /// A connection that dies without a word (Wi-Fi changing, the Mac asleep, the server
+    /// restarting) never fails a receive, so the Mac would stay out of the room for good. As
+    /// any app that keeps a connection, it pings now and then; the server answers pings
+    /// without waking. No answer in time ends the connection and joins again.
+    private func ping(_ task: URLSessionWebSocketTask) {
+        queue.asyncAfter(deadline: .now() + 20) { [weak self] in
+            guard let self, self.room === task else { return }
+            var answered = false
+            task.sendPing { error in
+                self.queue.async {
+                    answered = true
+                    guard self.room === task else { return }
+                    if error != nil { self.leaveRoom(task) } else { self.roomRetry = 1; self.ping(task) }
+                }
+            }
+            self.queue.asyncAfter(deadline: .now() + 10) {
+                if !answered, self.room === task { self.leaveRoom(task) }
+            }
+        }
+    }
+
+    /// Ends this connection to the room and joins again, a little later each time it fails.
+    private func leaveRoom(_ task: URLSessionWebSocketTask) {
+        guard room === task else { return }
+        room = nil
+        task.cancel(with: .goingAway, reason: nil)
+        AppLog.write("The phone remote lost its server; joining again in \(Int(roomRetry)) s")
+        let wait = roomRetry
+        roomRetry = min(roomRetry * 2, 60)
+        queue.asyncAfter(deadline: .now() + wait) { [weak self] in
+            if self?.room == nil { self?.joinRoom() }
+        }
     }
 
     private func listen(_ task: URLSessionWebSocketTask) {
@@ -95,12 +130,7 @@ final class PhoneRemoteDoor {
                     }
                     self.listen(task)
                 case .failure:
-                    self.room = nil
-                    let wait = self.roomRetry
-                    self.roomRetry = min(self.roomRetry * 2, 60)
-                    self.queue.asyncAfter(deadline: .now() + wait) { [weak self] in
-                        if self?.room == nil { self?.joinRoom() }
-                    }
+                    self.leaveRoom(task)
                 }
             }
         }
