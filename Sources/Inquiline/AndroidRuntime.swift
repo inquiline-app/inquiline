@@ -926,6 +926,12 @@ final class AndroidRuntime {
         // recovers) drops that work only, as a phone's GPU driver does, instead of losing every
         // app's device; MoltenVK still loses it all when the GPU itself is gone.
         env["MVK_CONFIG_RESUME_LOST_DEVICE"] = "1"
+        // Apps may destroy what a descriptor set holds while their shaders don't use it, as
+        // Vulkan allows; MoltenVK binds it anyway (no argument buffers, as gfxstream runs it), and
+        // the Mac's GPU refuses work that names something gone (Invalid Input), which took down
+        // every app when a WebView game started. MoltenVK's own setting for this checks each
+        // one is alive and keeps it so until the GPU is done with it.
+        env["MVK_CONFIG_LIVE_CHECK_ALL_RESOURCES"] = "1"
         process.environment = env
         process.standardOutput = FileHandle.nullDevice
         process.standardError = Self.engineLog() ?? FileHandle.nullDevice
