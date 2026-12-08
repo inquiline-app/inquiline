@@ -1,0 +1,130 @@
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKSync.mm b/MoltenVK/MoltenVK/GPUObjects/MVKSync.mm
+index b15e6b8..6ac0418 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKSync.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKSync.mm
+@@ -21,6 +21,30 @@
+ 
+ using namespace std;
+ 
++// Inquiline: a Mac process may hold about 65,000 MTLSharedEvents (Metal returns nil past that),
++// and every Android app's Vulkan runs in the one engine process. Metal throws when a nil event
++// is encoded, which ends every app at once; a Vulkan call that can't get its event fails
++// instead, and an event that is gone is left out of the command buffer and logged, so only
++// that app's work is affected.
++static bool mvkEventPresent(id<MTLEvent> mtlEvent, MVKBaseObject* obj, const char* use) {
++	if (mtlEvent) { return true; }
++	static bool logged = false;
++	if ( !logged ) {
++		logged = true;
++		obj->reportError(VK_ERROR_DEVICE_LOST, "%s: the Metal event is gone (destroyed while still in use, or never made).", use);
++	}
++	return false;
++}
++
++static VkResult mvkNoMoreEvents(MVKBaseObject* obj, const char* call) {
++	static bool logged = false;
++	if ( !logged ) {
++		logged = true;
++		obj->reportError(VK_ERROR_OUT_OF_DEVICE_MEMORY, "%s: Metal has no more events for this process.", call);
++	}
++	return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++}
++
+ 
+ #pragma mark -
+ #pragma mark MVKSemaphoreImpl
+@@ -116,11 +140,11 @@
+ #pragma mark MVKSemaphoreMTLEvent
+ 
+ void MVKSemaphoreMTLEvent::encodeWait(id<MTLCommandBuffer> mtlCmdBuff, uint64_t) {
+-	if (mtlCmdBuff) { [mtlCmdBuff encodeWaitForEvent: _mtlEvent value: _mtlEventValue++]; }
++	if (mtlCmdBuff && mvkEventPresent(_mtlEvent, this, "Semaphore wait")) { [mtlCmdBuff encodeWaitForEvent: _mtlEvent value: _mtlEventValue++]; }
+ }
+ 
+ void MVKSemaphoreMTLEvent::encodeSignal(id<MTLCommandBuffer> mtlCmdBuff, uint64_t) {
+-	if (mtlCmdBuff) { [mtlCmdBuff encodeSignalEvent: _mtlEvent value: _mtlEventValue]; }
++	if (mtlCmdBuff && mvkEventPresent(_mtlEvent, this, "Semaphore signal")) { [mtlCmdBuff encodeSignalEvent: _mtlEvent value: _mtlEventValue]; }
+ }
+ 
+ uint64_t MVKSemaphoreMTLEvent::deferSignal() {
+@@ -128,6 +152,7 @@
+ }
+ 
+ void MVKSemaphoreMTLEvent::encodeDeferredSignal(id<MTLCommandBuffer> mtlCmdBuff, uint64_t deferToken) {
++	if ( !mvkEventPresent(_mtlEvent, this, "Semaphore signal") ) { return; }
+ 	[mtlCmdBuff encodeSignalEvent: _mtlEvent value: deferToken];
+ }
+ 
+@@ -147,10 +172,12 @@
+ 		_mtlEvent = [getMTLDevice() newEvent];			//retained
+ 		_mtlEventValue = 1;
+ 	}
++	if ( !_mtlEvent ) { setConfigurationResult(mvkNoMoreEvents(this, "vkCreateSemaphore()")); }
+ }
+ 
+ MVKSemaphoreMTLEvent::~MVKSemaphoreMTLEvent() {
+     [_mtlEvent release];
++    _mtlEvent = nil;
+ }
+ 
+ 
+@@ -195,11 +222,13 @@
+ 
+ // Nil mtlCmdBuff will do nothing.
+ void MVKTimelineSemaphoreMTLEvent::encodeWait(id<MTLCommandBuffer> mtlCmdBuff, uint64_t value) {
++	if ( !mvkEventPresent(_mtlEvent, this, "Timeline semaphore wait") ) { return; }
+ 	[mtlCmdBuff encodeWaitForEvent: _mtlEvent value: value];
+ }
+ 
+ // Nil mtlCmdBuff will do nothing.
+ void MVKTimelineSemaphoreMTLEvent::encodeSignal(id<MTLCommandBuffer> mtlCmdBuff, uint64_t value) {
++	if ( !mvkEventPresent(_mtlEvent, this, "Timeline semaphore signal") ) { return; }
+ 	[mtlCmdBuff encodeSignalEvent: _mtlEvent value: value];
+ }
+ 
+@@ -243,13 +272,16 @@
+ 				 ? [pImportInfo->mtlSharedEvent retain]
+ 				 : [getMTLDevice() newSharedEvent]);	//retained
+ 
+-	if (pTypeCreateInfo) {
++	if ( !_mtlEvent ) {
++		setConfigurationResult(mvkNoMoreEvents(this, "vkCreateSemaphore()"));
++	} else if (pTypeCreateInfo) {
+ 		_mtlEvent.signaledValue = pTypeCreateInfo->initialValue;
+ 	}
+ }
+ 
+ MVKTimelineSemaphoreMTLEvent::~MVKTimelineSemaphoreMTLEvent() {
+     [_mtlEvent release];
++    _mtlEvent = nil;
+ }
+ 
+ 
+@@ -328,12 +360,14 @@
+ }
+ 
+ void MVKEventNative::encodeSignal(id<MTLCommandBuffer> mtlCmdBuff, bool status) {
++	if ( !mvkEventPresent(_mtlEvent, this, "vkCmdSetEvent()") ) { return; }
+ 	if (isSet() != status) {
+ 		[mtlCmdBuff encodeSignalEvent: _mtlEvent value: _mtlEvent.signaledValue + 1];
+ 	}
+ }
+ 
+ void MVKEventNative::encodeWait(id<MTLCommandBuffer> mtlCmdBuff) {
++	if ( !mvkEventPresent(_mtlEvent, this, "vkCmdWaitEvents()") ) { return; }
+ 	if ( !isSet() ) {
+ 		[mtlCmdBuff encodeWaitForEvent: _mtlEvent value: _mtlEvent.signaledValue + 1];
+ 	}
+@@ -349,10 +383,12 @@
+ 	_mtlEvent = (pImportInfo
+ 				 ? [pImportInfo->mtlSharedEvent retain]
+ 				 : [getMTLDevice() newSharedEvent]);	//retained
++	if ( !_mtlEvent ) { setConfigurationResult(mvkNoMoreEvents(this, "vkCreateEvent()")); }
+ }
+ 
+ MVKEventNative::~MVKEventNative() {
+ 	[_mtlEvent release];
++	_mtlEvent = nil;
+ }
+ 
+ 
