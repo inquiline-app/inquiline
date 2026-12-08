@@ -133,6 +133,13 @@ final class FrameRenderer {
     /// Called on the session's receive thread for each frame. Returns once the frame is in
     /// this process's memory, so Android can have its buffer back.
     func draw(resource: UInt32, composed: Double) {
+        // The receive thread has no run loop to empty an autorelease pool, so each frame gets its
+        // own, as Apple asks for nextDrawable() off the main thread: without it every drawable
+        // stayed, with its Metal event, and after half an hour the Mac had none left for any app.
+        autoreleasepool { drawFrame(resource: resource, composed: composed) }
+    }
+
+    private func drawFrame(resource: UInt32, composed: Double) {
         guard textures.count == Self.slots else { return }
         freeSlots.wait()
         let slot = nextSlot
