@@ -211,7 +211,7 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
                               action: #selector(changeMotionSensitivity(_:)))
         slider.isContinuous = true
         let calibrate = NSButton(title: "Calibrate", target: self, action: #selector(calibrateMotion(_:)))
-        calibrate.toolTip = "Takes how the controller is held now as level, as a game's own calibration does"
+        calibrate.toolTip = "Takes how the controller or your head is held now as level, as a game's own calibration does"
         let grid = NSGridView(views: [[label("Motion"), mode], [label("Sensitivity"), slider], [NSGridCell.emptyContentView, calibrate]])
         grid.rowSpacing = 8
         grid.columnSpacing = 10

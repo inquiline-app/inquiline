@@ -139,12 +139,16 @@
 	</dict>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>When you record an Android app's screen, Inquiline records its sound too.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>When an app's motion follows your head and AirPods aren't in, the camera sees how your head turns. Pictures stay on this Mac and aren't kept.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSLocationUsageDescription</key>
 	<string>Android apps that ask where you are get your Mac's location, as from a phone's GPS.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Android apps that ask where you are get your Mac's location, as from a phone's GPS.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>When an app's motion follows your head, AirPods tell Inquiline how your head turns.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Android apps that listen, such as voice assistants and calls, hear your Mac's microphone, as a phone's.</string>
 	<key>SUEnableAutomaticChecks</key>

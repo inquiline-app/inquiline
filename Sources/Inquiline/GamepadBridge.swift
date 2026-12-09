@@ -30,12 +30,16 @@ final class GamepadBridge {
         /// The controller is a steering wheel, held flat or upright: turned, it moves the left stick
         /// side to side, as Steam Input's gyro steering does, so racing games keep every button.
         case steering
+        /// The player's head is the phone, held up before the eyes (HeadPhone): AirPods' head
+        /// tracking, or the Mac's camera without them (HeadTracker). No controller needed.
+        case head
 
         var title: String {
             switch self {
             case .off: "Off"
             case .phoneTilt: "Phone Tilt"
             case .steering: "Steering"
+            case .head: "Head (AirPods or Camera)"
             }
         }
     }
@@ -45,7 +49,8 @@ final class GamepadBridge {
             guard motion != oldValue else { return }
             // Out of Phone Tilt, the phone lies still and flat again, not tilted as it was left;
             // out of Steering, the stick goes back to the thumb alone.
-            if oldValue == .phoneTilt { session.sendMotion(acceleration: [0, 0, 9.80665], rotation: [0, 0, 0]) }
+            if oldValue == .phoneTilt || oldValue == .head { session.sendMotion(acceleration: [0, 0, 9.80665], rotation: [0, 0, 0]) }
+            updateHead()
             if oldValue == .steering {
                 let turned = steering.keys
                 steering = [:]
@@ -84,8 +89,26 @@ final class GamepadBridge {
     }
     private var leveling: [[Float]]?
 
-    /// Takes the controller's pose now as level, and gives it to keep.
+    /// The phone the head moves, in Head.
+    private var headPhone = HeadPhone()
+
+    /// The head is read while Head is chosen and the app is in front; going to the back, the
+    /// phone lies still again, and coming back, the head where it is then is level.
+    private func updateHead() {
+        let wanted = motion == .head && NSApp.isActive
+        guard wanted != pads.wantsHead else { return }
+        pads.wantsHead = wanted
+        headPhone.recenter()
+        if !wanted, motion == .head { session.sendMotion(acceleration: [0, 0, 9.80665], rotation: [0, 0, 0]) }
+    }
+
+    /// Takes the controller's pose now as level, and gives it to keep; in Head, the head's,
+    /// which isn't kept, as the head is level wherever it is when it starts.
     func calibrate() -> [Float]? {
+        if motion == .head {
+            headPhone.recenter()
+            return nil
+        }
         level = lastUp
         return level
     }
@@ -152,6 +175,12 @@ final class GamepadBridge {
             let up = Self.gentler(self.leveled(phone(acceleration)), share: self.tiltShare)
             self.session.sendMotion(acceleration: up, rotation: self.leveled(phone(rotation)).map { $0 * self.tiltShare })
         }
+        // The head's pose, in Head: the phone turns a few times as far, as Sensitivity sets.
+        pads.onHead = { [weak self] pose, time in
+            guard let self, self.motion == .head, NSApp.isActive else { return }
+            let (acceleration, rotation) = self.headPhone.motion(for: pose, at: time, gain: self.tiltShare * 6)
+            self.session.sendMotion(acceleration: acceleration, rotation: rotation)
+        }
         // A game's rumble, as hid-microsoft sends it to the Xbox controller Android has: report 3,
         // its strong and weak motors from 0 to 100. It reaches the controller in the player's hands.
         session.onHIDOutput = { [weak self] hid, report in
@@ -199,6 +228,8 @@ final class GamepadBridge {
         for id in held.keys { release(id) }
         pads.onState = nil
         pads.onMotion = nil
+        pads.onHead = nil
+        pads.wantsHead = false
         session.onHIDOutput = nil
         stopRumble()
     }
@@ -206,6 +237,7 @@ final class GamepadBridge {
     /// Called again when the controls change, as they decide who gets the controller.
     func update() {
         if !NSApp.isActive { stopRumble() }
+        updateHead()
         let wanted = pads.ids
         let usesPad = controls?.set.usesPad == true
         for (id, hid) in plugged where !wanted.contains(id) || usesPad {

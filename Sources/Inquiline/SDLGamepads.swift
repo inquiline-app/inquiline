@@ -53,6 +53,13 @@ final class SDLGamepads {
     /// accelerometer together so a hand's shake and jolts don't move it, and rotation in rad/s
     /// with its gyro's bias taken away (GamepadMotionHelpers), in SDL's axes.
     var onMotion: ((_ id: UInt32, _ acceleration: [Float], _ rotation: [Float]) -> Void)?
+    /// Called on the main thread, in a window that wants the head (`wantsHead`), with each pose
+    /// HeadTracker sees in Inquiline, and the uptime it saw it at.
+    var onHead: ((_ pose: HeadTracker.Pose, _ time: Double) -> Void)?
+    /// In a window: whether it wants the player's head now. Inquiline reads it only while one does.
+    var wantsHead = false {
+        didSet { if wantsHead != oldValue, !isHub, socket >= 0 { hello() } }
+    }
     /// Each controller with motion sensors: its calibration, latest acceleration and last time.
     private var motion: [UInt32: (calibration: OpaquePointer, acceleration: [Float], time: UInt64)] = [:]
     private(set) var states: [UInt32: State] = [:]
@@ -69,14 +76,19 @@ final class SDLGamepads {
     private static var hubPath: String { folder.appendingPathComponent("hub").path }
     /// Messages, little-endian. Inquiline to a window: 1 the controllers (count, ids), 2 a state
     /// (id, six axes as floats, buttons as bits), 3 motion (id, up then rotation as six floats).
-    /// A window to Inquiline: 5 hello, every two seconds while it runs, 4 rumble (id, low and
-    /// high as floats, milliseconds).
-    private enum Message: UInt8 { case controllers = 1, state, motion, rumble, hello }
+    /// 6 a head pose (1 if from AirPods, roll, pitch and yaw as floats, the uptime as a double).
+    /// A window to Inquiline: 5 hello, every two seconds while it runs and whenever it starts or
+    /// stops wanting the head (1 if it wants it), 4 rumble (id, low and high as floats, milliseconds).
+    private enum Message: UInt8 { case controllers = 1, state, motion, rumble, hello, head }
     private var socket: Int32 = -1
     private var reader: DispatchSourceRead?
     private var isHub = false
     /// The windows that said hello, and when they last did.
     private var windows: [String: TimeInterval] = [:]
+    /// The windows that want the head.
+    private var headWindows = Set<String>() {
+        didSet { HeadTracker.shared.wanted = !headWindows.isEmpty }
+    }
     private var keepAlive: Timer?
 
     private static func address(_ path: String) -> sockaddr_un? {
@@ -177,6 +189,13 @@ final class SDLGamepads {
             AppLog.write("Game controllers couldn't be shared with the apps")
             return
         }
+        HeadTracker.shared.onPose = { [weak self] pose in
+            guard let self else { return }
+            var bytes = [Message.head.rawValue, pose.fromAirPods ? 1 : 0]
+            for value in [pose.roll, pose.pitch, pose.yaw] { Self.put(value, &bytes) }
+            withUnsafeBytes(of: ProcessInfo.processInfo.systemUptime.bitPattern.littleEndian) { bytes += $0 }
+            for path in self.headWindows where !self.send(bytes, to: path) { self.forget(path) }
+        }
         // A window that quit or crashed stops saying hello.
         keepAlive = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.forgetSilentWindows() }
     }
@@ -187,6 +206,10 @@ final class SDLGamepads {
         case .hello:
             let isNew = windows[path] == nil
             windows[path] = ProcessInfo.processInfo.systemUptime
+            let wantsHead = message.count >= 2 && message[1] == 1
+            if wantsHead != headWindows.contains(path) {
+                if wantsHead { headWindows.insert(path) } else { headWindows.remove(path) }
+            }
             startReading()
             guard isNew else { return }
             send(controllersMessage, to: path)
@@ -205,6 +228,7 @@ final class SDLGamepads {
 
     private func forget(_ path: String) {
         windows[path] = nil
+        headWindows.remove(path)
         unlink(path)
         // What a window started doesn't outlive it.
         for id in pads.keys { rumble(id, low: 0, high: 0, ms: 0) }
@@ -256,7 +280,7 @@ final class SDLGamepads {
         keepAlive = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.hello() }
     }
 
-    private func hello() { send([Message.hello.rawValue], to: Self.hubPath) }
+    private func hello() { send([Message.hello.rawValue, wantsHead ? 1 : 0], to: Self.hubPath) }
 
     private func fromHub(_ message: [UInt8]) {
         guard let type = message.first.flatMap(Message.init) else { return }
@@ -279,6 +303,11 @@ final class SDLGamepads {
         case .motion where message.count >= 29:
             let values = (0..<6).map { Self.float(message, 5 + $0 * 4) }
             onMotion?(Self.uint(message, 1), Array(values[0..<3]), Array(values[3..<6]))
+        case .head where message.count >= 22:
+            guard wantsHead else { return }
+            let time = Double(bitPattern: UInt64(Self.uint(message, 14)) | UInt64(Self.uint(message, 18)) << 32)
+            onHead?(HeadTracker.Pose(roll: Self.float(message, 2), pitch: Self.float(message, 6), yaw: Self.float(message, 10),
+                                     fromAirPods: message[1] == 1), time)
         default:
             break
         }
