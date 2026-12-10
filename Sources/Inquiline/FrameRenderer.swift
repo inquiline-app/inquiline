@@ -15,9 +15,11 @@ final class FrameRenderer {
     let device: MTLDevice
     private let queue: MTLCommandQueue
     private let pipeline: MTLRenderPipelineState
-    /// One permit per slot: a slot is reused once the GPU has drawn it.
+    /// One permit per free slot, and which slots are free: a slot is reused once the GPU has
+    /// drawn it or a newer frame took its place unshown, which isn't always the oldest.
     private let freeSlots = DispatchSemaphore(value: FrameRenderer.slots)
-    private var nextSlot = 0
+    private let slotLock = NSLock()
+    private var freeList = Array(0..<FrameRenderer.slots)
 
     private var server: Int32 = -1
     private var memory: UnsafeMutableRawPointer?
@@ -28,11 +30,24 @@ final class FrameRenderer {
     private var slotSize = 0
     private var textures: [MTLTexture] = []
 
-    /// The window's size in pixels. Frames are made this size with MetalFX, Apple's upscaler
-    /// for Mac games, which keeps edges and text sharp; scaling by the layer alone blurs them.
-    private let outputLock = NSLock()
-    private var windowPixels = CGSize.zero
+    /// When the window's size last changed. Frames are drawn at the window's size, scaled up
+    /// with MetalFX, Apple's upscaler for Mac games, which keeps edges and text sharp.
+    /// Main thread only, as the drawing is.
     private var windowChanged = Date.distantPast
+
+    /// Frames show at the display's rhythm, as Moonlight shows a stream (its vt_metal.mm): the
+    /// newest frame waits for the display's next refresh, a newer one takes its place unshown,
+    /// and the display link draws it into its own drawable. Shown as they came, frames reached
+    /// the screen at uneven times, and a game seemed to skip.
+    private struct Frame {
+        let slot: Int
+        let texture: MTLTexture
+        let composed: Double
+    }
+    private let pendingLock = NSLock()
+    private var pending: Frame?
+    private var link: CAMetalDisplayLink?
+    private var linkDelegate: LinkDelegate?
     private var scaler: MTLFXSpatialScaler?
     private var scaled: MTLTexture?
 
@@ -66,6 +81,41 @@ final class FrameRenderer {
         layer.backgroundColor = CGColor(gray: 0, alpha: 1)
         // Frames show at the display's refresh, as a phone's screen shows them, without tearing.
         layer.displaySyncEnabled = true
+        let delegate = LinkDelegate()
+        delegate.renderer = self
+        let link = CAMetalDisplayLink(metalLayer: layer)
+        link.preferredFrameLatency = 1
+        link.delegate = delegate
+        // The main run loop, as Moonlight's: the drawable's size changes only there too.
+        link.add(to: .main, forMode: .common)
+        self.link = link
+        linkDelegate = delegate
+    }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+    }
+
+    private final class LinkDelegate: NSObject, CAMetalDisplayLinkDelegate {
+        weak var renderer: FrameRenderer?
+        func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
+            renderer?.show(on: update.drawable)
+        }
+    }
+
+    private func takeSlot() -> Int {
+        freeSlots.wait()
+        slotLock.lock()
+        defer { slotLock.unlock() }
+        return freeList.removeFirst()
+    }
+
+    private func giveBack(_ slot: Int) {
+        slotLock.lock()
+        freeList.append(slot)
+        slotLock.unlock()
+        freeSlots.signal()
     }
 
     deinit {
@@ -77,6 +127,12 @@ final class FrameRenderer {
     /// session's receive thread, as draw(resource:) is.
     func setSize(width: Int, height: Int) {
         guard width > 0, height > 0, width != self.width || height != self.height else { return }
+        // A frame of the old size not shown yet won't be.
+        pendingLock.lock()
+        let old = pending
+        pending = nil
+        pendingLock.unlock()
+        if let old { giveBack(old.slot) }
         // Memory the GPU may still be reading can't be replaced.
         for _ in 0..<Self.slots { freeSlots.wait() }
         defer { for _ in 0..<Self.slots { freeSlots.signal() } }
@@ -85,8 +141,6 @@ final class FrameRenderer {
         lastSlot = -1
         self.width = width
         self.height = height
-        layer.drawableSize = CGSize(width: width, height: height)
-        scaler = nil
         textures = []
         let page = Int(getpagesize())
         slotSize = (width * height * 4 + page - 1) / page * page
@@ -102,9 +156,12 @@ final class FrameRenderer {
         }
     }
 
+    let stats = FrameStats()
+
     /// Called on the session's receive thread for each frame. Returns once the frame is in
     /// this process's memory, so Android can have its buffer back.
     func draw(resource: UInt32, composed: Double) {
+        stats.received()
         // The receive thread has no run loop to empty an autorelease pool, so each frame gets its
         // own, as Apple asks for nextDrawable() off the main thread: without it every drawable
         // stayed, with its Metal event, and after half an hour the Mac had none left for any app.
@@ -113,90 +170,105 @@ final class FrameRenderer {
 
     private func drawFrame(resource: UInt32, composed: Double) {
         guard textures.count == Self.slots else { return }
-        freeSlots.wait()
-        let slot = nextSlot
-        nextSlot = (nextSlot + 1) % Self.slots
+        let slot = takeSlot()
         captureLock.lock()
         let copied = copy(resource: resource, offset: UInt64(slot * slotSize))
+        let texture = textures.count == Self.slots ? textures[slot] : nil
         captureLock.unlock()
-        guard copied, let commands = queue.makeCommandBuffer() else {
-            freeSlots.signal()
+        guard copied, let texture else {
+            giveBack(slot)
+            return
+        }
+        pendingLock.lock()
+        let old = pending
+        pending = Frame(slot: slot, texture: texture, composed: composed)
+        pendingLock.unlock()
+        if let old { giveBack(old.slot) }
+    }
+
+    /// Called on the main thread at each refresh of the display: draws the newest frame, if a
+    /// new one came, into the display link's drawable.
+    private func show(on drawable: CAMetalDrawable) {
+        pendingLock.lock()
+        let next = pending
+        pending = nil
+        pendingLock.unlock()
+        guard let frame = next else { return }
+        guard let commands = queue.makeCommandBuffer() else {
+            giveBack(frame.slot)
             return
         }
         captureLock.lock()
-        lastSlot = slot
-        recorder?.record(textures[slot], in: commands)
-        screen?.take(textures[slot], in: commands)
+        lastSlot = frame.slot
+        recorder?.record(frame.texture, in: commands)
+        screen?.take(frame.texture, in: commands)
         captureLock.unlock()
-        var frame = textures[slot]
-        if let scaler = upscaler() {
-            scaler.colorTexture = frame
+        // Where the frame goes in the drawable, worked out from both sizes at each frame, as
+        // Moonlight does: the frame's shape, as large as fits, in the middle.
+        let target = CGSize(width: drawable.texture.width, height: drawable.texture.height)
+        let fit = min(target.width / CGFloat(frame.texture.width), target.height / CGFloat(frame.texture.height))
+        let size = CGSize(width: (CGFloat(frame.texture.width) * fit).rounded(), height: (CGFloat(frame.texture.height) * fit).rounded())
+        var picture = frame.texture
+        if let scaler = upscaler(for: frame.texture, to: size, fit: fit), let scaled {
+            scaler.colorTexture = frame.texture
             scaler.outputTexture = scaled
             scaler.encode(commandBuffer: commands)
-            frame = scaled!
-        }
-        guard let drawable = layer.nextDrawable() else {
-            commands.addCompletedHandler { [freeSlots] _ in freeSlots.signal() }
-            commands.commit()
-            return
+            picture = scaled
         }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = drawable.texture
-        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
         pass.colorAttachments[0].storeAction = .store
         if let encoder = commands.makeRenderCommandEncoder(descriptor: pass) {
+            encoder.setViewport(MTLViewport(originX: ((target.width - size.width) / 2).rounded(),
+                                            originY: ((target.height - size.height) / 2).rounded(),
+                                            width: size.width, height: size.height, znear: 0, zfar: 1))
             encoder.setRenderPipelineState(pipeline)
-            encoder.setFragmentTexture(frame, index: 0)
+            encoder.setFragmentTexture(picture, index: 0)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             encoder.endEncoding()
         }
         // When the frame is actually on the screen, for keeping the sound with it (PictureSoundSync).
-        drawable.addPresentedHandler { shown in
+        let composed = frame.composed
+        drawable.addPresentedHandler { [stats] shown in
             guard shown.presentedTime > 0 else { return }
+            stats.presented(at: shown.presentedTime, composed: composed)
             PictureSoundSync.shared.framePresented(after: shown.presentedTime - composed)
         }
         commands.present(drawable)
-        commands.addCompletedHandler { [freeSlots] _ in freeSlots.signal() }
+        let slot = frame.slot
+        commands.addCompletedHandler { [weak self] _ in self?.giveBack(slot) }
         commands.commit()
     }
 
-    /// Called on the main thread when the window's size or screen changes.
+    /// Called on the main thread when the window's size or screen changes: the drawable is
+    /// the window's pixels, set only here, as Moonlight's is.
     func setWindowPixels(_ size: CGSize) {
-        outputLock.lock()
-        if size != windowPixels {
-            windowPixels = size
-            windowChanged = Date()
-        }
-        outputLock.unlock()
+        guard size.width >= 1, size.height >= 1, size != layer.drawableSize else { return }
+        layer.drawableSize = size
+        windowChanged = Date()
     }
 
-    /// The upscaler for the window's current size, made again when it changes. None when the
-    /// window shows the frame at its own size or smaller, where the layer's scaling is enough.
-    private func upscaler() -> MTLFXSpatialScaler? {
-        outputLock.lock()
-        let window = windowPixels, changed = windowChanged
-        outputLock.unlock()
+    /// The upscaler from the frame's size to `size`, made again when either changes. None when
+    /// the frame is shown at its own size or smaller, where sampling it is enough.
+    private func upscaler(for frame: MTLTexture, to size: CGSize, fit: CGFloat) -> MTLFXSpatialScaler? {
+        let matches = scaler.map { $0.inputWidth == frame.width && $0.inputHeight == frame.height } ?? false
         // While the window is resized or goes in or out of full screen, its size changes each
-        // frame; making a scaler for each flickered. The current one stays, and the layer
-        // scales its picture, until the size has held for a moment.
-        if scaler != nil, Date().timeIntervalSince(changed) < 0.3 { return scaler }
-        // The frame's shape, as large as fits the window.
-        let fit = min(window.width / CGFloat(width), window.height / CGFloat(height))
-        let output = CGSize(width: (CGFloat(width) * fit).rounded(), height: (CGFloat(height) * fit).rounded())
-        guard fit > 1.05, output.width <= 8192, output.height <= 8192 else {
-            if scaler != nil {
-                scaler = nil
-                scaled = nil
-                layer.drawableSize = CGSize(width: width, height: height)
-            }
+        // frame; making a scaler for each flickered. The current one stays, and its picture is
+        // sampled to the new size, until the size has held for a moment.
+        if matches, Date().timeIntervalSince(windowChanged) < 0.3 { return scaler }
+        guard fit > 1.05, size.width <= 8192, size.height <= 8192 else {
+            scaler = nil
+            scaled = nil
             return nil
         }
-        if let scaler, scaler.outputWidth == Int(output.width), scaler.outputHeight == Int(output.height) { return scaler }
+        if matches, let scaler, scaler.outputWidth == Int(size.width), scaler.outputHeight == Int(size.height) { return scaler }
         let descriptor = MTLFXSpatialScalerDescriptor()
-        descriptor.inputWidth = width
-        descriptor.inputHeight = height
-        descriptor.outputWidth = Int(output.width)
-        descriptor.outputHeight = Int(output.height)
+        descriptor.inputWidth = frame.width
+        descriptor.inputHeight = frame.height
+        descriptor.outputWidth = Int(size.width)
+        descriptor.outputHeight = Int(size.height)
         descriptor.colorTextureFormat = .rgba8Unorm
         descriptor.outputTextureFormat = .rgba8Unorm
         // Android's pixels are sRGB-encoded, as a game's final image is.
@@ -207,11 +279,10 @@ final class FrameRenderer {
         texture.usage = made.outputTextureUsage.union(.shaderRead)
         texture.storageMode = .private
         scaled = device.makeTexture(descriptor: texture)
-        guard scaled != nil else { return nil }
-        made.inputContentWidth = width
-        made.inputContentHeight = height
+        guard scaled != nil else { scaler = nil; return nil }
+        made.inputContentWidth = frame.width
+        made.inputContentHeight = frame.height
         scaler = made
-        layer.drawableSize = output
         return made
     }
 
@@ -349,8 +420,53 @@ final class FrameRenderer {
         return { float4(uv * float2(2, -2) + float2(-1, 1), 0, 1), uv };
     }
     fragment float4 frameFragment(Varyings in [[stage_in]], texture2d<float> frame [[texture(0)]]) {
-        constexpr sampler pixels(filter::nearest);
+        constexpr sampler pixels(filter::linear);
         return frame.sample(pixels, in.uv);
     }
     """
+}
+
+/// How evenly frames reached the screen, for the minute log: how many came from Android and
+/// how many were shown, how long each took from Android's compositor to the screen, and the
+/// time between one shown and the next. A gap half again as long as the usual one is a hitch.
+final class FrameStats {
+    struct Minute {
+        let received: Int
+        let shown: Int
+        let delay: (middle: Int, p95: Int, longest: Int)
+        let gap: (middle: Double, p95: Double, longest: Double)
+        let hitches: Int
+    }
+
+    private let lock = NSLock()
+    private var receivedCount = 0
+    private var delays: [Double] = []
+    private var times: [Double] = []
+
+    func received() {
+        lock.lock(); receivedCount += 1; lock.unlock()
+    }
+
+    func presented(at time: Double, composed: Double) {
+        lock.lock()
+        delays.append(time - composed)
+        times.append(time)
+        lock.unlock()
+    }
+
+    func take() -> Minute? {
+        lock.lock()
+        let received = receivedCount, delays = delays.sorted(), times = times.sorted()
+        receivedCount = 0; self.delays.removeAll(); self.times.removeAll()
+        lock.unlock()
+        guard delays.count > 10 else { return nil }
+        let gaps = zip(times.dropFirst(), times).map { $0 - $1 }.filter { $0 < 0.5 }.sorted()
+        guard !gaps.isEmpty else { return nil }
+        func at(_ list: [Double], _ share: Double) -> Double { list[min(list.count - 1, Int(Double(list.count) * share))] }
+        let usual = at(gaps, 0.5)
+        return Minute(received: received, shown: delays.count,
+                      delay: (Int(at(delays, 0.5) * 1000), Int(at(delays, 0.95) * 1000), Int(delays.last! * 1000)),
+                      gap: (at(gaps, 0.5) * 1000, at(gaps, 0.95) * 1000, gaps.last! * 1000),
+                      hitches: gaps.filter { $0 > usual * 1.5 }.count)
+    }
 }

@@ -598,8 +598,14 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
                 let shown = minute.filter { $0 > 0 }
                 if !shown.isEmpty {
                     let below30 = minute.filter { $0 > 0 && $0 < 30 }.count
+                    let frames = self.displayView.renderer?.stats.take().map {
+                        String(format: "; %d frames from Android, %d shown; on screen after %d ms (95%%: %d, longest %d); "
+                               + "between frames %.1f ms (95%%: %.1f, longest %.1f), %d hitches",
+                               $0.received, $0.shown, $0.delay.middle, $0.delay.p95, $0.delay.longest,
+                               $0.gap.middle, $0.gap.p95, $0.gap.longest, $0.hitches)
+                    } ?? ""
                     AppLog.write("Last minute: \(shown.reduce(0, +) / shown.count) fps on average, "
-                        + "\(shown.min()!) at least, \(below30) s under 30 fps, \(60 - shown.count) s still")
+                        + "\(shown.min()!) at least, \(below30) s under 30 fps, \(60 - shown.count) s still" + frames)
                 }
                 minute.removeAll()
             }
@@ -1333,6 +1339,7 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
     }
 
     func windowWillClose(_ notification: Notification) {
+        displayView.renderer?.stop()
         // Closing the window is quitting the app, as swiping it away from a phone's recent apps:
         // its task is removed, so Android tells the app, which stops what it was doing (a video
         // playing on, say). Only removing its screen would leave its services running.
