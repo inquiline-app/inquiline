@@ -205,10 +205,21 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
         gamepads?.motion = mode
     }
 
-    private func setUpControls() {
-        let set = KeyControlSet.load(package: package)
+    /// Which way the controls in use are for: the app's, except while they're being edited.
+    private var controlsLandscape = true
+
+    /// The controls for the way the app now is.
+    private func loadControls() {
+        controlsLandscape = isLandscape
+        displayView.controls.releaseAll()
+        let set = KeyControlSet.load(package: package, landscape: controlsLandscape)
         displayView.controls.set = set
         overlay.set = set
+        gamepads?.update()
+    }
+
+    private func setUpControls() {
+        loadControls()
         overlay.showsLabels = UserDefaults.standard.bool(forKey: controlsLabelsKey)
         overlay.screenRect = { [unowned self] in displayView.screenRect }
         overlay.observeTouches = { [unowned self] working, observer in
@@ -223,7 +234,7 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
                 gamepads?.update()
                 window.makeFirstResponder(displayView)
             } else {
-                displayView.controls.set = KeyControlSet.load(package: package)
+                displayView.controls.set = KeyControlSet.load(package: package, landscape: controlsLandscape)
                 gamepads?.update()
             }
         }
@@ -233,10 +244,12 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
         }
         overlay.onDone = { [unowned self] set in
             displayView.controls.set = set
-            set.save(package: package)
+            set.save(package: package, landscape: controlsLandscape)
             gamepads?.update()
             AppLog.write("Keyboard controls: \(set.controls.count)")
             window.makeFirstResponder(displayView)
+            // Turned while they were edited: the other way's controls now.
+            if controlsLandscape != isLandscape { loadControls() }
         }
         displayView.onCaught = { [unowned self] caught in
             note(caught ? "Aiming: hold ⌥ for the pointer, Esc to stop" : "")
@@ -266,7 +279,7 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
         displayView.controls.releaseAll()
         displayView.controls.set.isOn.toggle()
         overlay.set = displayView.controls.set
-        displayView.controls.set.save(package: package)
+        displayView.controls.set.save(package: package, landscape: controlsLandscape)
         gamepads?.update()
     }
 
@@ -309,6 +322,7 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
                 self.followAndroid(landscape: width > height)
                 self.displaySize = NSSize(width: width, height: height)
                 self.fitWindow()
+                if self.controlsLandscape != self.isLandscape, !self.overlay.isEditing { self.loadControls() }
             }
         }
         // The Mac remembers whether the app is muted: Android saves its app ops only now and

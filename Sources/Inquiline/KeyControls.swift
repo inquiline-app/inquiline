@@ -125,17 +125,34 @@ struct KeyControlSet: Codable {
     var isOn = true
     var controls: [KeyControl] = []
 
-    static func load(package: String) -> KeyControlSet {
-        guard let data = UserDefaults.standard.data(forKey: key(package)),
+    /// Upright and sideways each have their own controls, as a game lays its buttons out
+    /// anew when the tablet turns.
+    static func load(package: String, landscape: Bool) -> KeyControlSet {
+        let defaults = UserDefaults.standard
+        migrate(package: package)
+        guard let data = defaults.data(forKey: key(package, landscape: landscape)),
               let set = try? JSONDecoder().decode(KeyControlSet.self, from: data) else { return KeyControlSet() }
         return set
     }
 
-    func save(package: String) {
-        if let data = try? JSONEncoder().encode(self) { UserDefaults.standard.set(data, forKey: Self.key(package)) }
+    func save(package: String, landscape: Bool) {
+        if let data = try? JSONEncoder().encode(self) { UserDefaults.standard.set(data, forKey: Self.key(package, landscape: landscape)) }
     }
 
-    private static func key(_ package: String) -> String { "KeyControls.\(package)" }
+    private static func key(_ package: String, landscape: Bool) -> String {
+        "KeyControls.\(package).\(landscape ? "landscape" : "portrait")"
+    }
+
+    /// Controls made before each way had its own were made the way the app then ran: upright
+    /// for an app its manifest holds upright, sideways for every other.
+    private static func migrate(package: String) {
+        let defaults = UserDefaults.standard, old = "KeyControls.\(package)"
+        guard let data = defaults.data(forKey: old) else { return }
+        let upright = Bundle.main.infoDictionary?[AppShortcuts.orientationKey] as? String == AppOrientation.portrait.rawValue
+        let new = key(package, landscape: !upright)
+        if defaults.data(forKey: new) == nil { defaults.set(data, forKey: new) }
+        defaults.removeObject(forKey: old)
+    }
 
     var hasAim: Bool { controls.contains { $0.kind == .aim } }
     /// Controls made for a touch-only game, with an on-screen stick, aiming or a controller
