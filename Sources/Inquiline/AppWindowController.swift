@@ -1326,6 +1326,10 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
     /// lay out with the app's context rather than its window do, then gets this app's, and an
     /// ad fills the window instead of a corner of it. Only the main screen changes; no app is
     /// on it, so none starts again.
+    /// The app's screen is the main screen's own size, upright or on its side, so the main
+    /// screen turns, as a phone turns for a landscape game, and keeps its real size: a game
+    /// that compares the screen's mode with its size (Diablo Immortal) crashed when a forced
+    /// size made them differ, as it does on Pixels set to "High resolution".
     private func shareScreen() {
         if activeObserver == nil {
             activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
@@ -1334,11 +1338,21 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
             }
         }
         guard NSApp.isActive, displaySize.width > 0 else { return }
-        let size = "\(Int(displaySize.width))x\(Int(displaySize.height))", density = session.screen.density
+        let width = Int(displaySize.width), height = Int(displaySize.height), density = session.screen.density
+        let main = ScrcpySession.Resolution.forThisMac.screen(landscape: false)
+        let command: String
+        if density == main.density, Set([width, height]) == Set([main.width, main.height]) {
+            let rotation = width > height ? 1 : 0
+            command = "wm size -d 0 | grep -q Override && wm size reset -d 0; "
+                + "wm density -d 0 | grep -q Override && wm density reset -d 0; "
+                + "wm user-rotation -d 0 | grep -qx 'lock \(rotation)' || wm user-rotation lock \(rotation) -d 0"
+        } else {
+            command = "wm user-rotation -d 0 | grep -qx 'lock 0' || wm user-rotation lock 0 -d 0; "
+                + "wm size -d 0 | grep -q 'Override size: \(width)x\(height)$' || wm size \(width)x\(height) -d 0; "
+                + "wm density -d 0 | grep -q 'Override density: \(density)$' || wm density \(density) -d 0"
+        }
         DispatchQueue.global().async {
-            _ = try? AdbClient.shell("wm size -d 0 | grep -q 'Override size: \(size)$' || wm size \(size) -d 0; "
-                                     + "wm density -d 0 | grep -q 'Override density: \(density)$' || wm density \(density) -d 0",
-                                     timeout: 5)
+            _ = try? AdbClient.shell(command, timeout: 5)
         }
     }
 

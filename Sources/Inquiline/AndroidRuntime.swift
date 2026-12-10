@@ -106,7 +106,9 @@ final class AndroidRuntime {
                 booted = booted ?? Date()
                 // Never held up by it: after a while the apps open anyway, and are started again
                 // once it's trusted, as before.
-                if !fixedFolders { fixAppFolders(); fixedFolders = true }
+                // In the background: it walks every file of every app's shared folder, and a
+                // game's thousands of downloaded files held Android's start for minutes.
+                if !fixedFolders { DispatchQueue.global(qos: .utility).async { [self] in fixAppFolders() }; fixedFolders = true }
                 if !trustAdBlockAuthority(), let since = booted, Date().timeIntervalSince(since) > 15 {
                     _ = try? shell("su 0 setprop \(Self.authorityReady) 1")
                 }
@@ -131,6 +133,7 @@ final class AndroidRuntime {
         letHelperHostWidgets()
         nameDevice()
         vibrateControllers()
+        runOnMains()
         DispatchQueue.global(qos: .utility).async { [self] in giveBackPermissions() }
         watchPackages()
         watchSleep()
@@ -382,6 +385,15 @@ final class AndroidRuntime {
 
     private func turnOffBluetooth() {
         _ = try? shell("[ \"$(settings get global bluetooth_on)\" = 0 ] || cmd bluetooth_manager disable")
+    }
+
+    /// Android has no battery of its own and saw one at 0%, not charging: games that read it
+    /// (Diablo Immortal's start-up scripts failed on it) get what a tablet on its charger
+    /// reports, full and on mains power. The level and the charger come first: a battery
+    /// present at 0% with no charger is a flat one, and Android shuts down for it.
+    private func runOnMains() {
+        _ = try? shell("dumpsys battery | grep -q 'present: true' || { dumpsys battery set ac 1; "
+                       + "dumpsys battery set level 100; dumpsys battery set status 5; dumpsys battery set present 1; }")
     }
 
     /// Android has no vibration motor of its own: as on a TV box, what a game vibrates goes to
