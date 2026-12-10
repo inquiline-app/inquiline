@@ -379,6 +379,15 @@ final class PhoneRemote {
         }
     }
 
+    /// A game's rumble for a player's controller goes to that player's phone, which vibrates as
+    /// strongly as the stronger motor; 0 stops it. Only Android phones' browsers can vibrate.
+    func rumble(player: Int, strong: Double, weak: Double) {
+        queue.async { [self] in
+            guard let key = players.first(where: { $0.value == player })?.key else { return }
+            signal(["t": "rumble", "level": max(strong, weak)], key: key)
+        }
+    }
+
     /// To the phone, over its WebSocket: the Mac's answer and its addresses.
     fileprivate func signal(_ message: [String: Any], key: ObjectIdentifier) {
         queue.async { [self] in
@@ -484,6 +493,9 @@ final class PhoneInput {
     /// The phones' controllers in Android, after the Mac's own (GamepadBridge, 3 to 10): one
     /// for each player, from 11.
     private static func padID(_ player: Int) -> UInt16 { UInt16(11 + min(max(player, 0), 7)) }
+
+    /// The player whose phone's controller has this id in Android, if it's a phone's.
+    static func player(ofPad id: UInt16) -> Int? { (11...18).contains(id) ? Int(id) - 11 : nil }
 
     // MARK: Smooth fingers
     //

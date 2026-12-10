@@ -187,7 +187,10 @@ final class GamepadBridge {
             guard report.count >= 9, report[0] == 0x03 else { return }
             let strong = Double(report[4]) / 100, weak = Double(report[5]) / 100
             DispatchQueue.main.async {
-                guard let self, NSApp.isActive, let id = self.plugged.first(where: { $0.value == hid })?.key else { return }
+                guard let self else { return }
+                // Another's controller, as a phone remote's: its holder rumbles it.
+                guard self.plugged.values.contains(hid) else { self.onOtherRumble?(hid, strong, weak); return }
+                guard NSApp.isActive, let id = self.plugged.first(where: { $0.value == hid })?.key else { return }
                 // Until the next report says otherwise: Android stops it with one of nothing.
                 self.pads.rumble(id, low: strong, high: weak, ms: strong == 0 && weak == 0 ? 0 : 10_000)
                 self.rumbling.insert(id)
@@ -196,6 +199,10 @@ final class GamepadBridge {
         pads.start()
         update()
     }
+
+    /// A game's rumble for a controller in Android that isn't the Mac's (a phone remote's):
+    /// its id, strong and weak motors from 0 to 1, both 0 to stop. Called on the main queue.
+    var onOtherRumble: ((_ id: UInt16, _ strong: Double, _ weak: Double) -> Void)?
 
     /// Controllers rumbling for this app, stopped when it goes to the back or closes.
     private var rumbling = Set<UInt32>()

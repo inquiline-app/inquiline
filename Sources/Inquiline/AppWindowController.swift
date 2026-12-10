@@ -351,6 +351,10 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
                     gamepads.level = UserDefaults.standard.array(forKey: self.motionLevelKey) as? [Float]
                     self.displayView.controls.playPad = { [weak gamepads] report in gamepads?.replay(report) }
                     gamepads.onEditPress = { [weak self] code in self?.overlay.padPressed(code) ?? false }
+                    gamepads.onOtherRumble = { [weak self] id, strong, weak in
+                        guard let player = PhoneInput.player(ofPad: id) else { return }
+                        self?.phoneRemote?.rumble(player: player, strong: strong, weak: weak)
+                    }
                     self.gamepads = gamepads
                 }
                 if self.displayView.keyboard == nil { self.displayView.keyboard = KeyboardBridge(session: session) }

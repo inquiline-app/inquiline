@@ -337,11 +337,28 @@
         if (typeof m.landscape === "boolean") appLandscape = m.landscape;
       }
       else if (m.t === "player") document.getElementById("player").textContent = "Player " + m.n;
+      else if (m.t === "rumble") rumble(m.level);
       else if (m.t.startsWith("screen-")) screenSignal(m, socket);
       else if (signaled) signaled(m);
     };
-    socket.onclose = () => { if (app === socket) { app = null; appPid = 0; ready = false; dot.classList.remove("on"); } };
+    socket.onclose = () => { if (app === socket) { app = null; appPid = 0; ready = false; dot.classList.remove("on"); rumble(0); } };
   }
+  // A game's rumble, from 0 to 1, until the next says otherwise. A phone vibrates at one
+  // strength, so a weaker rumble is shorter pulses in each tenth of a second, renewed while
+  // it lasts, as a pattern runs a few seconds at most. Only Android's browsers vibrate.
+  let rumbleTimer = 0;
+  function rumble(level) {
+    clearInterval(rumbleTimer);
+    rumbleTimer = 0;
+    if (!navigator.vibrate) return;
+    if (!(level > 0)) { navigator.vibrate(0); return; }
+    const on = Math.max(15, Math.round(100 * Math.min(level, 1)));
+    const pattern = on >= 95 ? [2000] : Array.from({ length: 40 }, (_, i) => i % 2 ? 100 - on : on);
+    const go = () => navigator.vibrate(pattern);
+    go();
+    rumbleTimer = setInterval(go, 1900);
+  }
+  document.addEventListener("visibilitychange", () => { if (document.hidden) rumble(0); });
   function message(m, fast) {
     const text = JSON.stringify(m);
     if (fast && channel && channel.readyState === "open") { channel.send(text); return; }
