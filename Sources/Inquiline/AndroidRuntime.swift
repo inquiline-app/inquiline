@@ -898,7 +898,7 @@ final class AndroidRuntime {
             // Android's sound card: its audio HAL plays into it, and QEMU plays it on the Mac.
             "-audiodev", "coreaudio,id=sound", "-device", "virtio-sound-pci,audiodev=sound,id=sound",
             // Memory is taken as Android needs it, and this reports what it frees to QEMU,
-            // which gives it back to the Mac through memory-release.c.
+            // which gives it back to the Mac (QEMU patch 0110).
             "-device", "virtio-balloon-pci,free-page-reporting=on",
             "-device", "virtio-net-pci,netdev=n,romfile=",
             "-netdev", "user,id=n,hostfwd=unix:\(adbSocket.path)-:5555,hostfwd=unix:\(kdeConnectSocket.path)-:1716,hostfwd=unix:\(powerOffSocket.path)-:5000",
@@ -917,7 +917,6 @@ final class AndroidRuntime {
         env["VK_DRIVER_FILES"] = contents.appendingPathComponent("Resources/vulkan/MoltenVK_icd.json").path
         // gfxstream opens the Vulkan loader by name.
         env["DYLD_FALLBACK_LIBRARY_PATH"] = contents.appendingPathComponent("Frameworks").path
-        env["DYLD_INSERT_LIBRARIES"] = contents.appendingPathComponent("Frameworks/libmemory-release.dylib").path
         env["INQUILINE_FRAMES_SOCKET"] = framesSocket.path
         env["INQUILINE_PHONE_MIC"] = phoneMicSocket.path
         env.merge(VideoDecoders.shared.environment) { $1 }

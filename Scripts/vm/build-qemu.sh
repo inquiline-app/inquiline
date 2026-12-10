@@ -111,10 +111,6 @@ CONFIGURE="--target-list=aarch64-softmmu --without-default-features --enable-hvf
      echo "$CONFIGURE" > build-inquiline/.inquiline-configure
  }
  ninja -C build-inquiline qemu-system-aarch64)
-# QEMU gives guest memory back through memory-release.c, which Inquiline inserts when it starts QEMU.
-mkdir -p "$SRC/release"
-clang -dynamiclib -O2 -o "$SRC/release/libmemory-release.dylib" Scripts/vm/memory-release.c -framework Hypervisor \
-    -install_name @rpath/libmemory-release.dylib
 
 # The engine and every library it needs that macOS doesn't have, found by @rpath.
 rm -rf "$OUT"
@@ -134,7 +130,6 @@ bundle() {
         bundle "$OUT/Frameworks/$name"
     done
 }
-cp "$SRC/release/libmemory-release.dylib" "$OUT/Frameworks/"
 bundle "$OUT/qemu"
 # Only the bundle: the build machine's own library folders would win over it.
 otool -l "$OUT/qemu" | awk '/LC_RPATH/ {getline; getline; print $2}' | while read -r path; do

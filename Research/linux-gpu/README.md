@@ -36,7 +36,6 @@ Old virgl route, for comparison: 1945 Air Force reached 59 FPS. It was limited t
   - `ANDROID_EMU_VK_ICD=moltenvk`.
   - `VK_DRIVER_FILES` names `Resources/vulkan/MoltenVK_icd.json`.
   - `DYLD_FALLBACK_LIBRARY_PATH` is `Frameworks`, because gfxstream opens the Vulkan loader by name.
-  - `DYLD_INSERT_LIBRARIES` loads `libmemory-release.dylib`.
 - `androidboot.redroid_gpu_mode=host`, with the kernel argument `selinux=0`.
 - The guest needs `loop` (`max_loop=64`) and `dm_verity`, and `/dev/mapper/control` passed in as `/dev/device-mapper`.
 
@@ -162,11 +161,11 @@ Activity Monitor's figure is `phys_footprint`, which also counts compressed page
 | Stock QEMU | 4.33 GB | 6.61 GB | 6.43 GB |
 | All three below | 2.96 GB | 5.68 GB | 3.10 GB |
 
-- QEMU's balloon discard uses `MADV_DONTNEED`, which doesn't lower the footprint on macOS. `Scripts/vm/memory-release.c` interposes it (from a dylib: dyld ignores interposing from the main executable) and instead unmaps the range from the VM, replaces it with `mmap(MAP_FIXED)` and maps it back.
+- QEMU's balloon discard uses `MADV_DONTNEED`, which doesn't lower the footprint on macOS. QEMU patch 0110 (`hvf_discard_ram`) instead unmaps the range from the VM, replaces it with `mmap(MAP_FIXED)` and maps it back. It was a dylib inserted with `DYLD_INSERT_LIBRARIES` until 2026-12-10; the hardened runtime of the Developer ID signature (from 2026-12-01) silently ignores that variable, so memory wasn't given back in between.
 - Guest file cache holds most of what a game used. Dropping it with `/proc/sys/vm/drop_caches` frees it.
 - `page_reporting.page_reporting_order=2` reports free blocks down to 16 KB. The default only reports 2 MB and larger.
 
-The app does this when its last window closes. A failure in `memory-release.c` stops Android outright. 12 cycles during gameplay caused no failures.
+The app does this when its last window closes. A failure in `hvf_discard_ram` stops Android outright. 12 cycles during gameplay caused no failures.
 
 On a 16 GB Mac (6.4 GB guest) with Oniro, the footprint fell from 7.6 GB to about 3.6-4.1 GB within 30 seconds of closing, across 8 cycles with no failures.
 

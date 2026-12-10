@@ -1,0 +1,158 @@
+--- a/accel/hvf/hvf-all.c
++++ b/accel/hvf/hvf-all.c
+@@ -88,6 +88,79 @@
+                      HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC);
+ }
+ 
++/*
++ * Guest RAM mapped into the VM, for hvf_discard_ram. macOS ignores madvise(MADV_DONTNEED) on
++ * memory the VM maps: the process keeps it. Unmapping the range from the VM, replacing it with
++ * fresh memory and mapping it back frees it for real. The guest has given those pages up, so
++ * it doesn't touch them meanwhile and expects no contents.
++ */
++typedef struct HVFMapping {
++    void *host;
++    hwaddr gpa;
++    uint64_t size;
++    hv_memory_flags_t flags;
++} HVFMapping;
++
++#define HVF_MAX_MAPPINGS 64
++static HVFMapping hvf_mappings[HVF_MAX_MAPPINGS];
++static QemuMutex hvf_mappings_lock;
++
++static void hvf_mapping_add(void *host, hwaddr gpa, uint64_t size, hv_memory_flags_t flags)
++{
++    qemu_mutex_lock(&hvf_mappings_lock);
++    for (int i = 0; i < HVF_MAX_MAPPINGS; i++) {
++        if (hvf_mappings[i].size == 0) {
++            hvf_mappings[i] = (HVFMapping){ host, gpa, size, flags };
++            break;
++        }
++    }
++    qemu_mutex_unlock(&hvf_mappings_lock);
++}
++
++static void hvf_mapping_remove(hwaddr gpa, uint64_t size)
++{
++    qemu_mutex_lock(&hvf_mappings_lock);
++    for (int i = 0; i < HVF_MAX_MAPPINGS; i++) {
++        HVFMapping *m = &hvf_mappings[i];
++        if (m->size && gpa < m->gpa + m->size && m->gpa < gpa + size) {
++            m->size = 0;
++        }
++    }
++    qemu_mutex_unlock(&hvf_mappings_lock);
++}
++
++bool hvf_discard_ram(void *host, size_t length)
++{
++    char *start = host;
++    bool found = false;
++
++    if (!hvf_enabled()) {
++        return false;
++    }
++    qemu_mutex_lock(&hvf_mappings_lock);
++    for (int i = 0; i < HVF_MAX_MAPPINGS && !found; i++) {
++        HVFMapping *m = &hvf_mappings[i];
++        char *base = m->host;
++        if (!m->size || start < base || start + length > base + m->size) {
++            continue;
++        }
++        found = true;
++        hwaddr gpa = m->gpa + (start - base);
++        if (hv_vm_unmap(gpa, length) != HV_SUCCESS) {
++            found = false;
++            break;
++        }
++        void *fresh = mmap(start, length, PROT_READ | PROT_WRITE,
++                           MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
++        /* Without its memory the guest would crash: not expected to fail. */
++        if (fresh != start || hv_vm_map(start, gpa, length, m->flags) != HV_SUCCESS) {
++            abort();
++        }
++    }
++    qemu_mutex_unlock(&hvf_mappings_lock);
++    return found;
++}
++
+ static void hvf_set_phys_mem(MemoryRegionSection *section, bool add)
+ {
+     MemoryRegion *area = section->mr;
+@@ -121,6 +194,7 @@
+         trace_hvf_vm_unmap(gpa, size);
+         ret = hv_vm_unmap(gpa, size);
+         assert_hvf_ok(ret);
++        hvf_mapping_remove(gpa, size);
+         return;
+     }
+ 
+@@ -133,6 +207,9 @@
+                      flags & HV_MEMORY_EXEC ?  'X' : '-');
+     ret = hv_vm_map(mem, gpa, size, flags);
+     assert_hvf_ok(ret);
++    if (memory_region_is_ram(area) && writable) {
++        hvf_mapping_add(mem, gpa, size, flags);
++    }
+ }
+ 
+ static void hvf_log_start(MemoryListener *listener,
+@@ -196,7 +273,9 @@
+     int pa_range = 36;
+     MachineClass *mc = MACHINE_GET_CLASS(ms);
+ 
++    qemu_mutex_init(&hvf_mappings_lock);
+ 
++
+     if (mc->get_physical_address_range) {
+         pa_range = mc->get_physical_address_range(ms,
+             hvf_arch_get_default_ipa_bit_size(), hvf_arch_get_max_ipa_bit_size());
+--- a/accel/stubs/hvf-stub.c
++++ b/accel/stubs/hvf-stub.c
+@@ -22,3 +22,8 @@
+      * As such, do nothing here instead of marking as unreachable.
+      */
+ }
++
++bool hvf_discard_ram(void *host, size_t length)
++{
++    return false;
++}
+--- a/system/physmem.c
++++ b/system/physmem.c
+@@ -41,6 +41,7 @@
+ #include "hw/core/boards.h"
+ #include "system/xen.h"
+ #include "system/kvm.h"
++#include "system/hvf.h"
+ #include "system/tcg.h"
+ #include "system/qtest.h"
+ #include "system/physmem.h"
+@@ -4215,6 +4216,11 @@
+              * fallocate'd away).
+              */
+ #if defined(CONFIG_MADVISE)
++#ifdef __APPLE__
++            if (hvf_discard_ram(host_startaddr, length)) {
++                ret = 0;
++            } else
++#endif
+             if (qemu_ram_is_shared(rb) && rb->fd < 0) {
+                 ret = madvise(host_startaddr, length, QEMU_MADV_REMOVE);
+             } else {
+--- a/include/system/hvf.h
++++ b/include/system/hvf.h
+@@ -38,6 +38,12 @@
+ 
+ void hvf_nested_virt_enable(bool nested_virt);
+ 
++/*
++ * Frees guest RAM the guest gave up (free page reporting, the balloon): true when the range was
++ * guest RAM mapped into the VM, which madvise(MADV_DONTNEED) can't free on macOS.
++ */
++bool hvf_discard_ram(void *host, size_t length);
++
+ #define TYPE_HVF_ACCEL ACCEL_CLASS_NAME("hvf")
+ 
+ typedef struct HVFState HVFState;
