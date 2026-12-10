@@ -725,8 +725,10 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
                 let shown = minute.filter { $0 > 0 }
                 if !shown.isEmpty {
                     let below30 = minute.filter { $0 > 0 && $0 < 30 }.count
+                    let notShown = self.displayView.renderer?.takeNotShown() ?? 0
                     AppLog.write("Last minute: \(shown.reduce(0, +) / shown.count) fps on average, "
-                        + "\(shown.min()!) at least, \(below30) s under 30 fps, \(60 - shown.count) s still")
+                        + "\(shown.min()!) at least, \(below30) s under 30 fps, \(60 - shown.count) s still, "
+                        + "\(notShown) frames not shown")
                 }
                 minute.removeAll()
             }
