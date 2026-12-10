@@ -328,6 +328,11 @@ final class ScrcpySession {
         }
     }
 
+    /// Turns this app's screen off or on, as a phone's: off, Android stops the app on it.
+    func sendDisplayPower(_ on: Bool) {
+        send(Data([10, on ? 1 : 0]))
+    }
+
     /// Turns the Android screen, as when turning a phone. Apps locked to one way ignore it.
     func sendRotate() {
         send(Data([11]))

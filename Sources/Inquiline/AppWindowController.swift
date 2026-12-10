@@ -1347,8 +1347,18 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
         // Closing the window is quitting the app, as swiping it away from a phone's recent apps:
         // its task is removed, so Android tells the app, which stops what it was doing (a video
         // playing on, say). Only removing its screen would leave its services running.
+        // On a phone the app went to the background first, when the recent apps opened: Android
+        // stopped it and it saved what it had, a game its progress, before the swipe. Removing
+        // a running app's task ends its process at once, mid-save (Subway Surfers started over
+        // so). So its screen goes off first, as a phone's, and its task is removed once Android
+        // has stopped it; the window is gone meanwhile.
         if let task = watchedTask {
-            _ = try? AdbClient.shell("am stack remove \(task)", timeout: 3)
+            window.orderOut(nil)
+            CATransaction.flush()
+            session.sendDisplayPower(false)
+            _ = try? AdbClient.shell("i=0; while [ $i -lt 20 ] && dumpsys activity activities | grep -A60 'Hist.* t\(task)}$' | grep -m1 'state=' "
+                                     + "| grep -qE 'state=(INITIALIZING|STARTED|RESUMED|PAUSING|PAUSED|STOPPING) '; "
+                                     + "do sleep 0.1; i=$((i+1)); done; am stack remove \(task)", timeout: 15)
         }
         displayView.controls.releaseAll()
         stopRecording(now: true)
