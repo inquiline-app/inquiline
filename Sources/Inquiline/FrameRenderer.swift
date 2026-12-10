@@ -8,11 +8,6 @@ import QuartzCore
 /// For each frame Android reports, gfxstream in the VM process copies the frame's GPU
 /// resource into memory this process shares with it (one GPU copy, see
 /// inquiline_frame_server.cpp), and Metal draws it from there.
-///
-/// Frames are shown to the display's rhythm, as Apple asks of Mac games (CAMetalDisplayLink):
-/// a frame that arrives waits for the display's next refresh, and the newest one is drawn
-/// then. Shown as they arrived, frames that came close together queued up behind each other
-/// and the picture jumped where the display skipped one.
 final class FrameRenderer {
     let layer = CAMetalLayer()
 
@@ -23,16 +18,6 @@ final class FrameRenderer {
     /// One permit per slot: a slot is reused once the GPU has drawn it.
     private let freeSlots = DispatchSemaphore(value: FrameRenderer.slots)
     private var nextSlot = 0
-
-    /// The display's clock, and the frame waiting for it with Android's time for it; a newer
-    /// frame replaces one that waits, which is counted as one not shown.
-    private var link: CAMetalDisplayLink?
-    private var pacer: Pacer?
-    private let pendingLock = NSLock()
-    private var pending: (slot: Int, composed: Double)?
-    private var notShown = 0
-    /// Held while a frame is drawn, and while the frame's size changes.
-    private let drawLock = NSLock()
 
     private var server: Int32 = -1
     private var memory: UnsafeMutableRawPointer?
@@ -96,48 +81,6 @@ final class FrameRenderer {
         layer.backgroundColor = CGColor(gray: 0, alpha: 1)
         // Frames show at the display's refresh, as a phone's screen shows them, without tearing.
         layer.displaySyncEnabled = true
-        let link = CAMetalDisplayLink(metalLayer: layer)
-        let pacer = Pacer()
-        pacer.renderer = self
-        link.delegate = pacer
-        // Drawing a frame takes the GPU a millisecond or two, so it can wait until the refresh
-        // before the one it's for: the least delay that still never misses it.
-        link.preferredFrameLatency = 1
-        self.link = link
-        self.pacer = pacer
-        Self.onLinkThread { link.add(to: .current, forMode: .default) }
-    }
-
-    /// Calls the renderer for each refresh of the display its window is on.
-    private final class Pacer: NSObject, CAMetalDisplayLinkDelegate {
-        weak var renderer: FrameRenderer?
-        func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
-            renderer?.show(update)
-        }
-    }
-
-    /// Every window's display link runs on one thread of its own, so a busy main thread (a
-    /// resize, a menu) never makes a frame late.
-    private static let linkLoop: CFRunLoop = {
-        var loop: CFRunLoop?
-        let ready = DispatchSemaphore(value: 0)
-        let thread = Thread {
-            loop = CFRunLoopGetCurrent()
-            // A run loop with nothing in it returns at once; the port keeps it running.
-            RunLoop.current.add(NSMachPort(), forMode: .default)
-            ready.signal()
-            while true { RunLoop.current.run() }
-        }
-        thread.name = "Frame pacing"
-        thread.qualityOfService = .userInteractive
-        thread.start()
-        ready.wait()
-        return loop!
-    }()
-
-    private static func onLinkThread(_ work: @escaping () -> Void) {
-        CFRunLoopPerformBlock(linkLoop, CFRunLoopMode.defaultMode.rawValue, work)
-        CFRunLoopWakeUp(linkLoop)
     }
 
     /// Called on the main thread, once, for an app that lays out for its window.
@@ -149,7 +92,6 @@ final class FrameRenderer {
     }
 
     deinit {
-        if let link { Self.onLinkThread { link.invalidate() } }
         if server >= 0 { close(server) }
         unmapMemory()
     }
@@ -158,17 +100,9 @@ final class FrameRenderer {
     /// session's receive thread, as draw(resource:) is.
     func setSize(width: Int, height: Int) {
         guard width > 0, height > 0, width != self.width || height != self.height else { return }
-        // A frame of the old size that waits for the display isn't shown.
-        pendingLock.lock()
-        let waiting = pending
-        pending = nil
-        pendingLock.unlock()
-        if waiting != nil { freeAfterGPU() }
         // Memory the GPU may still be reading can't be replaced.
         for _ in 0..<Self.slots { freeSlots.wait() }
         defer { for _ in 0..<Self.slots { freeSlots.signal() } }
-        drawLock.lock()
-        defer { drawLock.unlock() }
         captureLock.lock()
         defer { captureLock.unlock() }
         lastSlot = -1
@@ -200,8 +134,8 @@ final class FrameRenderer {
     /// this process's memory, so Android can have its buffer back.
     func draw(resource: UInt32, composed: Double) {
         // The receive thread has no run loop to empty an autorelease pool, so each frame gets its
-        // own: without it Metal's objects for each frame stayed, and after half an hour the Mac
-        // had none left for any app.
+        // own, as Apple asks for nextDrawable() off the main thread: without it every drawable
+        // stayed, with its Metal event, and after half an hour the Mac had none left for any app.
         autoreleasepool { drawFrame(resource: resource, composed: composed) }
     }
 
@@ -226,62 +160,17 @@ final class FrameRenderer {
         recorder?.record(textures[slot], in: commands)
         screen?.take(textures[slot], in: commands)
         captureLock.unlock()
-        commands.commit()
-        // The frame waits for the display's next refresh (show), in place of one still waiting.
-        pendingLock.lock()
-        let replaced = pending
-        pending = (slot, composed)
-        if replaced != nil { notShown += 1 }
-        pendingLock.unlock()
-        if replaced != nil { freeAfterGPU() }
-    }
-
-    /// Frees a slot once the GPU is done with what it was given so far, as a recording's copy of it.
-    private func freeAfterGPU() {
-        guard let commands = queue.makeCommandBuffer() else {
-            freeSlots.signal()
-            return
-        }
-        commands.addCompletedHandler { [freeSlots] _ in freeSlots.signal() }
-        commands.commit()
-    }
-
-    /// How many frames since the last call came while a newer one was already on its way to the
-    /// screen, so weren't shown: a few a minute is the display's clock and Android's drifting apart.
-    func takeNotShown() -> Int {
-        pendingLock.lock()
-        defer { pendingLock.unlock() }
-        let count = notShown
-        notShown = 0
-        return count
-    }
-
-    /// Called on the display link's thread before each refresh: draws the newest frame, if one
-    /// came since the last, for that refresh.
-    private func show(_ update: CAMetalDisplayLink.Update) {
-        autoreleasepool {
-            pendingLock.lock()
-            let next = pending
-            pending = nil
-            pendingLock.unlock()
-            guard let next else { return }
-            drawLock.lock()
-            defer { drawLock.unlock() }
-            guard next.slot < textures.count, let commands = queue.makeCommandBuffer() else {
-                freeSlots.signal()
-                return
-            }
-            present(textures[next.slot], on: update.drawable, composed: next.composed, in: commands)
-        }
-    }
-
-    private func present(_ texture: MTLTexture, on drawable: CAMetalDrawable, composed: Double, in commands: MTLCommandBuffer) {
-        var frame = texture
+        var frame = textures[slot]
         if let scaler = upscaler() {
             scaler.colorTexture = frame
             scaler.outputTexture = scaled
             scaler.encode(commandBuffer: commands)
             frame = scaled!
+        }
+        guard let drawable = layer.nextDrawable() else {
+            commands.addCompletedHandler { [freeSlots] _ in freeSlots.signal() }
+            commands.commit()
+            return
         }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = drawable.texture
