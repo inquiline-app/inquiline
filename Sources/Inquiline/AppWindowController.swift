@@ -11,7 +11,6 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
     private let displayView: AndroidDisplayView
     private var session: ScrcpySession
 
-    private let orientation: AppOrientation
     private var isLandscape: Bool
     private var userTurned = false
     private var restarted = false
@@ -63,9 +62,11 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
         }
     }
 
-    init(package: String, label: String, orientation: AppOrientation, landscape: Bool, fromNotification: Bool = false) {
+    /// Every app starts as a tablet is held, sideways; one that only works upright turns
+    /// Android's screen itself, and the window turns with it (followAndroid).
+    init(package: String, label: String, fromNotification: Bool = false) {
         self.package = package
-        self.orientation = orientation
+        let landscape = true
         isLandscape = landscape
         resolution = ScrcpySession.Resolution.forThisMac
         let androidScreen = resolution.screen(landscape: landscape)
@@ -720,9 +721,6 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
             item.target = self
             item.action = #selector(rotate)
             item.isBordered = true
-            // An app that only works one way can't be turned.
-            item.autovalidates = false
-            item.isEnabled = orientation == .both
         case Self.clearCacheItem:
             item.label = "Clear Cache"
             item.toolTip = "Clear Cache"
@@ -1289,8 +1287,8 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
         }
     }
 
+    /// Turns Android's screen, as turning a tablet: an app that only works one way stays as it is.
     @objc private func rotate() {
-        guard orientation == .both else { return }
         userTurned = true
         session.sendRotate()
     }
