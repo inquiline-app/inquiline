@@ -506,10 +506,10 @@ index 0b961c6..471d068 100644
          void trigger(Size size);
 diff --git a/server/src/main/java/com/genymobile/scrcpy/video/FrameStreamer.java b/server/src/main/java/com/genymobile/scrcpy/video/FrameStreamer.java
 new file mode 100644
-index 0000000..6a11616
+index 0000000..681d35c
 --- /dev/null
 +++ b/server/src/main/java/com/genymobile/scrcpy/video/FrameStreamer.java
-@@ -0,0 +1,244 @@
+@@ -0,0 +1,250 @@
 +package com.genymobile.scrcpy.video;
 +
 +import com.genymobile.scrcpy.AsyncProcessor;
@@ -521,6 +521,7 @@ index 0000000..6a11616
 +import android.annotation.SuppressLint;
 +import android.graphics.PixelFormat;
 +import android.hardware.HardwareBuffer;
++import android.hardware.SyncFence;
 +import android.media.Image;
 +import android.media.ImageReader;
 +import android.os.Handler;
@@ -677,7 +678,12 @@ index 0000000..6a11616
 +                image = newer;
 +            }
 +            // The Mac copies the resource as soon as it hears of it, so the drawing must be done.
-+            image.getFence().await(Duration.ofSeconds(1));
++            // Each getFence() gives a copy of the fence's file descriptor, closed here: left open, one
++            // a frame used up the process's descriptors in minutes at 60 fps, and Android could no
++            // longer hand it a picture, so the window froze.
++            try (SyncFence fence = image.getFence()) {
++                fence.await(Duration.ofSeconds(1));
++            }
 +            HardwareBuffer buffer = image.getHardwareBuffer();
 +            int resource = buffer != null ? resourceId(buffer) : 0;
 +            if (buffer != null) {
