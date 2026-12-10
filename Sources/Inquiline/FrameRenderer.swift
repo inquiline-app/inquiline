@@ -31,8 +31,6 @@ final class FrameRenderer {
     private let pendingLock = NSLock()
     private var pending: (slot: Int, composed: Double)?
     private var notShown = 0
-    /// Each shown frame's time from Android drawing it to it being on the screen, in ms.
-    private var latencies: [Double] = []
     /// Held while a frame is drawn, and while the frame's size changes.
     private let drawLock = NSLock()
 
@@ -248,17 +246,6 @@ final class FrameRenderer {
         commands.commit()
     }
 
-    /// The shown frames' times from Android to the screen since the last call: the middle one,
-    /// the one 95 in 100 stay under, and the longest, in ms.
-    func takeLatencies() -> (middle: Int, p95: Int, longest: Int)? {
-        pendingLock.lock()
-        let all = latencies.sorted()
-        latencies = []
-        pendingLock.unlock()
-        guard !all.isEmpty else { return nil }
-        return (Int(all[all.count / 2]), Int(all[min(all.count - 1, all.count * 95 / 100)]), Int(all.last!))
-    }
-
     /// How many frames since the last call came while a newer one was already on its way to the
     /// screen, so weren't shown: a few a minute is the display's clock and Android's drifting apart.
     func takeNotShown() -> Int {
@@ -307,13 +294,9 @@ final class FrameRenderer {
             encoder.endEncoding()
         }
         // When the frame is actually on the screen, for keeping the sound with it (PictureSoundSync).
-        drawable.addPresentedHandler { [weak self] shown in
+        drawable.addPresentedHandler { shown in
             guard shown.presentedTime > 0 else { return }
             PictureSoundSync.shared.framePresented(after: shown.presentedTime - composed)
-            guard let self else { return }
-            self.pendingLock.lock()
-            if self.latencies.count < 20_000 { self.latencies.append((shown.presentedTime - composed) * 1000) }
-            self.pendingLock.unlock()
         }
         commands.present(drawable)
         commands.addCompletedHandler { [freeSlots] _ in freeSlots.signal() }
