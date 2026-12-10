@@ -27,8 +27,6 @@ final class AndroidDisplayView: NSView {
     /// Where the app's screen is drawn in the view: the window keeps its shape, but full
     /// screen can leave bars at its sides.
     var screenRect: NSRect {
-        // A picture that fills the window (FrameRenderer.keepPixelSize).
-        if renderer?.keepsPixelSize == true { return bounds }
         return AVMakeRect(aspectRatio: displaySize, insideRect: bounds)
     }
 

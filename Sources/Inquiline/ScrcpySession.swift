@@ -13,8 +13,11 @@ final class ScrcpySession {
     }
     let screen: Screen
 
-    /// How many pixels Android draws, in the screen's shape. Apps lay out the same at each, as
-    /// on 1440 by 810 at 320 dpi; only sharpness changes.
+    /// How many pixels Android draws. Every app, game or not, gets a tablet's screen: Google's
+    /// Pixel Tablet's, 1280 by 800 dp (16:10), as Android Studio's device list has it (2560 by
+    /// 1600 at 320 dpi). Apps lay out the same at each resolution; only sharpness changes.
+    /// It never changes while the app runs: the window scales it, and turning turns Android's
+    /// screen, as on a tablet. Apps are made and tested for exactly that.
     enum Resolution: Int, CaseIterable {
         case low = 1, medium, high
 
@@ -41,22 +44,14 @@ final class ScrcpySession {
         }
 
         func screen(landscape: Bool) -> Screen {
-            // Whole and even sides.
-            let short = Int((CGFloat(longSide) / ScrcpySession.screenShape / 2).rounded()) * 2, density = 320 * longSide / 1440
+            let short = longSide * 10 / 16, density = longSide * 160 / 1280
             return landscape ? Screen(width: longSide, height: short, density: density)
                 : Screen(width: short, height: longSide, density: density)
         }
     }
 
-    /// The Mac screen's shape in full screen, long side over short: 16:10 on a MacBook, below
-    /// its camera's notch, and mostly 16:9 on a monitor. The app's screen has it, so full screen
-    /// leaves no bars.
-    static let screenShape: CGFloat = {
-        guard let screen = NSScreen.main else { return 16 / 9 }
-        let size = NSSize(width: screen.frame.width, height: screen.frame.height - screen.safeAreaInsets.top)
-        let shape = max(size.width, size.height) / min(size.width, size.height)
-        return min(max(shape, 4 / 3), 21 / 9)
-    }()
+    /// The tablet screen's shape, long side over short.
+    static let screenShape: CGFloat = 16 / 10
 
 
     /// What our server build sends where scrcpy sends a codec id.
@@ -97,15 +92,10 @@ final class ScrcpySession {
     var onHIDOutput: ((_ id: UInt16, _ report: [UInt8]) -> Void)?
 
     /// `restartsApp` stops the app first, so it starts again on this session's screen.
-    /// Android's screen takes the window's size when it changes (sendResize), as on a desktop
-    /// Android: the app lays out again instead of being scaled.
-    let isFlexible: Bool
-
-    init(package: String, screen: Screen, restartsApp: Bool = false, flexible: Bool = false) {
+    init(package: String, screen: Screen, restartsApp: Bool = false) {
         self.package = package
         self.screen = screen
         self.restartsApp = restartsApp
-        isFlexible = flexible
     }
 
     func start() {
@@ -161,7 +151,6 @@ final class ScrcpySession {
             "tunnel_forward=true",
             "frames=true",
             "new_display=\(screen.width)x\(screen.height)/\(screen.density)",
-            "flex_display=\(isFlexible)",
             "vd_system_decorations=false",
             "display_ime_policy=hide",
             "power_on=false",
@@ -337,16 +326,6 @@ final class ScrcpySession {
             send(Data([17])) // reset video
             askForPictureIfNone(tries: tries - 1)
         }
-    }
-
-    /// Gives a flexible Android screen a new size in pixels; its density stays, so the app gets
-    /// more or less room, not bigger or smaller. Android takes the last of a quick series.
-    func sendResize(width: Int, height: Int) {
-        guard isFlexible else { return }
-        var message = Data([21])
-        message.appendBigEndian(UInt16(clamping: width))
-        message.appendBigEndian(UInt16(clamping: height))
-        send(message)
     }
 
     /// Turns the Android screen, as when turning a phone. Apps locked to one way ignore it.

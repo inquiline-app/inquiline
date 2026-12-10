@@ -26,10 +26,6 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
     private let resolution: ScrcpySession.Resolution
     private var watch: Timer?
     private let launchScreen = LaunchScreen()
-    /// Covers a flexible app while its window's size isn't Android's yet, as Android's own
-    /// desktop windows do: the app's background colour with its icon, until the app has drawn
-    /// for the new size.
-    private let veil = NSView()
     /// The Android screen this window shows, once the app has appeared on it.
     private var watchedDisplay: String?
     /// The app's task on that screen.
@@ -67,17 +63,9 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
         }
     }
 
-    /// The app's Android screen follows the window, as on a desktop Android or a Mac app: a
-    /// bigger window shows more of the app, at the same size, not a bigger picture. For apps
-    /// that turn freely and aren't games; games and apps held one way are scaled, as their
-    /// screens are drawn for a phone's.
-    private let isFlexible: Bool
-
-    init(package: String, label: String, orientation: AppOrientation, landscape: Bool, flexible: Bool = false,
-         fromNotification: Bool = false) {
+    init(package: String, label: String, orientation: AppOrientation, landscape: Bool, fromNotification: Bool = false) {
         self.package = package
         self.orientation = orientation
-        isFlexible = flexible
         isLandscape = landscape
         resolution = ScrcpySession.Resolution.forThisMac
         let androidScreen = resolution.screen(landscape: landscape)
@@ -107,33 +95,17 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
         launchScreen.frame = screen.bounds
         launchScreen.autoresizingMask = [.width, .height]
         screen.addSubview(launchScreen)
-        if flexible {
-            veil.frame = screen.bounds
-            veil.autoresizingMask = [.width, .height]
-            veil.wantsLayer = true
-            let icon = NSImageView(image: NSApp.applicationIconImage)
-            icon.frame = NSRect(x: (veil.bounds.width - 96) / 2, y: (veil.bounds.height - 96) / 2, width: 96, height: 96)
-            icon.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin, .maxYMargin]
-            veil.addSubview(icon)
-            veil.isHidden = true
-            screen.addSubview(veil)
-        }
         window.contentView = screen
         window.delegate = self
         window.acceptsMouseMovedEvents = true
         setUpControls()
-        // Resizing keeps the app's screen in its shape. It opens at its smallest, a phone's
-        // size, the first time, then where and as large as it was last.
+        // Resizing keeps the app's screen in its shape. It opens at its smallest the first
+        // time, then where and as large as it was last.
         window.contentAspectRatio = displaySize
         window.contentMinSize = points
         addToolbar()
         window.setContentSize(points)
         window.center()
-        if flexible {
-            // Any shape, and Android's screen starts as the window is, where it was left.
-            window.contentResizeIncrements = NSSize(width: 1, height: 1)
-            window.contentMinSize = Self.smallestFlexible
-        }
         window.setFrameAutosaveName("Window")
         // As left: the frame saved with it is already the app's screen alone.
         if UserDefaults.standard.bool(forKey: Self.autoHideKey) { hideBar(resize: false) }
@@ -141,17 +113,6 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(appResigned), name: NSApplication.didResignActiveNotification, object: nil)
         center.addObserver(self, selector: #selector(appActivated), name: NSApplication.didBecomeActiveNotification, object: nil)
-        if flexible {
-            displayView.renderer?.keepPixelSize()
-            displayView.renderer?.onContent = { [weak self] in
-                guard let self, !self.resizing, self.matchesAndroid else { return }
-                self.veil.isHidden = true
-            }
-            let screen = flexibleScreen()
-            session = ScrcpySession(package: package, screen: screen, flexible: true)
-            session.startsApp = !fromNotification
-            displaySize = NSSize(width: screen.width, height: screen.height)
-        }
         AppLog.write("Screen of \(Int(displaySize.width)) by \(Int(displaySize.height)) pixels")
         connect(session)
         shareScreen()
@@ -344,14 +305,6 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
             self?.displayView.setDisplaySize(width: width, height: height)
             DispatchQueue.main.async {
                 guard let self else { return }
-                // A flexible screen follows the window, not the window it.
-                guard !self.isFlexible else {
-                    self.displaySize = NSSize(width: width, height: height)
-                    // Android has its new size: the window's latest, if it changed meanwhile, goes next.
-                    self.resizing = false
-                    self.resizeAndroid()
-                    return
-                }
                 self.followAndroid(landscape: width > height)
                 self.displaySize = NSSize(width: width, height: height)
                 self.fitWindow()
@@ -403,14 +356,12 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
     private func restartApp() {
         restarted = true
         appStarted = Date()
-        resizing = false
         gamepads?.stop()
         gamepads = nil
         displayView.keyboard?.stop()
         displayView.keyboard = nil
         session.stop()
-        session = isFlexible ? ScrcpySession(package: package, screen: flexibleScreen(), restartsApp: true, flexible: true)
-            : ScrcpySession(package: package, screen: resolution.screen(landscape: isLandscape), restartsApp: true)
+        session = ScrcpySession(package: package, screen: resolution.screen(landscape: isLandscape), restartsApp: true)
         if let old = watchedDisplay { oldDisplays.insert(old) }
         watchedDisplay = nil // the new session brings a new Android screen
         connect(session)
@@ -499,7 +450,6 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
     /// A window already of this shape keeps the size it was given.
     /// When the app turns, the window turns with it, as large as it was.
     private func fitWindow() {
-        guard !isFlexible else { return }
         let size = displaySize
         let landscape = size.width > size.height
         window.contentAspectRatio = size
@@ -517,60 +467,6 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
         window.setContentSize(turned.width < smallest.width ? smallest : turned)
     }
 
-    /// The smallest a flexible app's window gets: a small phone's screen, which every app lays out for.
-    private static let smallestFlexible = NSSize(width: 360, height: 400)
-
-    /// A flexible app's Android screen: the window's pixels, at a density that makes one point of
-    /// the window one dp of Android's, as Mac apps lay out in points.
-    private func flexibleScreen() -> ScrcpySession.Screen {
-        let scale = max(window.backingScaleFactor, NSScreen.main?.backingScaleFactor ?? Self.pixelsPerPoint)
-        let size = screen.bounds.size
-        // Multiples of 4, as Android's display server takes them, so it shows exactly this size.
-        func even(_ value: CGFloat) -> Int { max(4, Int(value * scale / 4) * 4) }
-        return ScrcpySession.Screen(width: even(size.width), height: even(size.height), density: Int(160 * scale))
-    }
-
-    /// As the window takes a new size, Android's screen does; Android lays the app out again once
-    /// the sizes stop changing, and the picture is scaled meanwhile.
-    /// One way for every size change: once the window's size isn't Android's, the veil covers
-    /// the app; Android gets the new size when it's settled (let go, or at once for full screen),
-    /// and the veil goes when the app has drawn for it. An Android app needs 50 to 200 ms to lay
-    /// out for a size, so anything shown meanwhile would be stretched or half drawn.
-    func windowDidResize(_ notification: Notification) {
-        guard isFlexible else { return }
-        if !matchesAndroid { showVeil() }
-        if !window.inLiveResize { resizeAndroid() }
-    }
-
-    func windowDidEndLiveResize(_ notification: Notification) {
-        guard isFlexible else { return }
-        resizeAndroid()
-        if !resizing, matchesAndroid { veil.isHidden = true }
-    }
-
-    private var matchesAndroid: Bool {
-        let screen = flexibleScreen()
-        return CGFloat(screen.width) == displaySize.width && CGFloat(screen.height) == displaySize.height
-    }
-
-    private func showVeil() {
-        guard veil.isHidden else { return }
-        veil.layer?.backgroundColor = displayView.renderer?.layer.backgroundColor
-        veil.isHidden = false
-    }
-
-    /// A size sent to Android that it hasn't shown yet: one at a time, so Android lays out each
-    /// size it gets, as fast as it can, and the window's newest size always comes next.
-    private var resizing = false
-
-    private func resizeAndroid() {
-        guard !resizing else { return }
-        let screen = flexibleScreen()
-        guard CGFloat(screen.width) != displaySize.width || CGFloat(screen.height) != displaySize.height else { return }
-        resizing = true
-        session.sendResize(width: screen.width, height: screen.height)
-    }
-
     // MARK: - Shown on a phone
 
     /// Whether a phone shows the window now, which offers the phone as where the sound plays.
@@ -579,45 +475,7 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
     /// The phone, unless the user chose the Mac: a phone showing the window is the one in use.
     static var soundOnPhone: Bool { UserDefaults.standard.object(forKey: soundOnPhoneKey) as? Bool ?? true }
 
-    /// The window's frame before a phone showed it, to go back to.
-    private var frameBeforePhone: NSRect?
-
-    /// A flexible app's window takes the shape of the phone showing it, the phone upright or
-    /// turned, about as large as it was, so the app lays out for the phone and fills its screen.
-    /// The window goes back to its own size when the phone stops showing it.
-    private func fit(phoneShape shape: Double) {
-        guard isFlexible, !isFullScreen, shape > 0.2, shape < 5 else { return }
-        if frameBeforePhone == nil { frameBeforePhone = window.frame }
-        let current = window.contentLayoutRect.size
-        let area = Double(current.width * current.height)
-        var size = NSSize(width: (area * shape).squareRoot(), height: (area / shape).squareRoot())
-        // Within the Mac's screen, as large as fits in the phone's shape.
-        if let visible = window.screen?.visibleFrame.size {
-            let titleBar = window.frame.height - current.height
-            let fitScale = min(1, Double(visible.width) / Double(size.width), Double(visible.height - titleBar) / Double(size.height))
-            size = NSSize(width: size.width * fitScale, height: size.height * fitScale)
-        }
-        size.width = max(size.width, Self.smallestFlexible.width)
-        size.height = max(size.height, Self.smallestFlexible.height)
-        guard abs(size.width - current.width) > 2 || abs(size.height - current.height) > 2 else { return }
-        // About its middle, as the phone turns about its own.
-        var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: size))
-        frame.origin = NSPoint(x: window.frame.midX - frame.width / 2, y: window.frame.midY - frame.height / 2)
-        if let visible = window.screen?.visibleFrame {
-            frame.origin.x = min(max(frame.origin.x, visible.minX), visible.maxX - frame.width)
-            frame.origin.y = min(max(frame.origin.y, visible.minY), visible.maxY - frame.height)
-        }
-        window.setFrame(frame, display: true, animate: true)
-    }
-
-    private func unfitFromPhone() {
-        guard let frame = frameBeforePhone else { return }
-        frameBeforePhone = nil
-        guard !isFullScreen else { return }
-        window.setFrame(frame, display: true, animate: true)
-    }
-
-    /// A phone's size, in the screen's shape: the smallest a window gets.
+    /// The smallest a window gets, in the tablet screen's shape.
     static func smallest(landscape: Bool) -> NSSize {
         let short = (720 / ScrcpySession.screenShape).rounded()
         return landscape ? NSSize(width: 720, height: short) : NSSize(width: short, height: 720)
@@ -1210,16 +1068,13 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
             guard let self else { return }
             self.displayView.renderer?.mirror(to: screen)
             self.phoneShowsWindow = screen != nil
-            if screen == nil { self.unfitFromPhone() }
             // Typed by touch on the phone: Android's own keyboard shows in the picture.
             if let display = self.watchedDisplay.flatMap({ Int($0.filter(\.isNumber)) }) { // "Display #2"
                 let on = screen != nil
                 DispatchQueue.global().async { AndroidRuntime.shared.setTouchKeyboard(on, display: display) }
             }
         }
-        remote.windowFits = isFlexible
         remote.setSoundOnPhone(Self.soundOnPhone)
-        remote.onScreenFit = { [weak self] shape in self?.fit(phoneShape: shape) }
         remote.onPhones = { [weak self] count in
             guard let self else { return }
             self.phoneStatus?.stringValue = Self.phoneStatusText(count)
@@ -1436,14 +1291,6 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
 
     @objc private func rotate() {
         guard orientation == .both else { return }
-        // A flexible app's screen is the window's: turning it turns the window.
-        if isFlexible {
-            guard !isFullScreen else { return }
-            let size = screen.bounds.size
-            window.setContentSize(NSSize(width: max(size.height, Self.smallestFlexible.width),
-                                         height: max(size.width, Self.smallestFlexible.height)))
-            return
-        }
         userTurned = true
         session.sendRotate()
     }
