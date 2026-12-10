@@ -39,7 +39,7 @@ final class GamepadBridge {
             case .off: "Off"
             case .phoneTilt: "Phone Tilt"
             case .steering: "Steering"
-            case .head: "Head (AirPods or Camera)"
+            case .head: "Head (AirPods or Camera) – Beta"
             }
         }
     }
