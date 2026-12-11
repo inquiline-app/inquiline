@@ -92,6 +92,20 @@ public final class Listener extends NotificationListenerService {
                     }
                     if (command.has("removeWidget")) widgets.remove(command.getString("removeWidget"));
                     if (command.has("pruneWidgets")) widgets.prune();
+                    // A notification's own time, the one its app gives what it tells (a mail's,
+                    // a chat's last message's): an app posting it again after Android started
+                    // keeps it, where KDE Connect sends when it was posted. 0 when it's gone.
+                    if (command.has("notificationTime")) {
+                        String key = command.getString("notificationTime");
+                        long when = 0;
+                        try {
+                            android.service.notification.StatusBarNotification[] found =
+                                    getActiveNotifications(new String[] { key });
+                            if (found != null && found.length > 0) when = found[0].getNotification().when;
+                        } catch (RuntimeException ignored) {
+                        }
+                        reply(out, new JSONObject().put("notificationTime", key).put("when", when));
+                    }
                     if (command.has("touchWidget")) {
                         widgets.touch(command.getString("touchWidget"), command.getString("action"),
                                 (float) command.getDouble("x"), (float) command.getDouble("y"));
@@ -111,14 +125,27 @@ public final class Listener extends NotificationListenerService {
         }
     }
 
+    private void reply(OutputStream out, JSONObject message) {
+        // One line at a time on a stream, which other threads also write to (send).
+        synchronized (out) {
+            try {
+                out.write((message.toString() + "\n").getBytes(StandardCharsets.UTF_8));
+                out.flush();
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
     private void send(JSONObject message) {
         byte[] line = (message.toString() + "\n").getBytes(StandardCharsets.UTF_8);
         for (OutputStream out : clients) {
-            try {
-                out.write(line);
-                out.flush();
-            } catch (IOException e) {
-                clients.remove(out);
+            synchronized (out) {
+                try {
+                    out.write(line);
+                    out.flush();
+                } catch (IOException e) {
+                    clients.remove(out);
+                }
             }
         }
     }
