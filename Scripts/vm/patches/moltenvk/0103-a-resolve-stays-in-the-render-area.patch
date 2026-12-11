@@ -1,0 +1,176 @@
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
+index 76ca788..aeacf7c 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
+@@ -536,7 +536,18 @@ protected:
+ 		uint32_t query = 0;
+ 	} GPUCounterQuery;
+ 
++	void redirectResolvesOutsideRenderArea(MTLRenderPassDescriptor* mtlRPDesc);
++	void copyAreaResolves();
++
++	typedef struct {
++		id<MTLTexture> scratch;
++		id<MTLTexture> resolve;
++		NSUInteger level;
++		NSUInteger slice;
++	} MVKAreaResolve;
++
+ 	VkRect2D _renderArea;
++	MVKSmallVector<MVKAreaResolve, kMVKDefaultAttachmentCount> _areaResolves;
+ 	MVKCommand* _lastMultiviewPassCmd;
+     MVKActivatedQueries* _pActivatedQueries;
+ 	MVKSmallVector<GPUCounterQuery, 16> _timestampStageCounterQueries;
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+index 8c24deb..a70aa99 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+@@ -778,6 +778,7 @@ static MVKBarrierStage commandUseToBarrierStage(MVKCommandUse use) {
+ 												  _clearValues.contents(),
+ 												  _isRenderingEntireAttachment,
+ 												  isRestart);
++	redirectResolvesOutsideRenderArea(mtlRPDesc);
+ 	if (_cmdBuffer->_needsVisibilityResultMTLBuffer) {
+ 		if (!_pEncodingContext->visibilityResultBuffer.buffer()) {
+ 			_pEncodingContext->visibilityResultBuffer = _device->getVisibilityBuffer();
+@@ -848,6 +849,66 @@ static MVKBarrierStage commandUseToBarrierStage(MVKCommandUse use) {
+     if ( !isRestart && !_isRenderingEntireAttachment ) { clearRenderArea(cmdUse); }
+ }
+ 
++// Inquiline: Vulkan resolves a multisampled attachment only inside the render area; Metal's
++// resolve store action has no render area and writes the whole resolve texture
++// (KhronosGroup/MoltenVK#2919). Chrome's GPU raster draws the changed part of a tile with
++// MSAA in a render area smaller than the tile, loading the MSAA attachment from the tile
++// first only inside that area, so the rest of the tile came out as whatever the MSAA
++// attachment held (a magenta band on one site). Metal now resolves into a scratch texture
++// and, when the Metal pass ends, only the render area is copied into the resolve texture.
++void MVKCommandEncoder::redirectResolvesOutsideRenderArea(MTLRenderPassDescriptor* mtlRPDesc) {
++	_areaResolves.clear();
++	if (_isRenderingEntireAttachment || getSubpass()->isMultiview()) { return; }
++
++	// A suspended render pass stores its attachments without resolving them.
++	if (mvkIsAnyFlagEnabled(_pEncodingContext->getRenderingFlags(), VK_RENDERING_SUSPENDING_BIT)) { return; }
++
++	uint32_t caCnt = getSubpass()->getColorAttachmentCount();
++	for (uint32_t caIdx = 0; caIdx < caCnt; caIdx++) {
++		MTLRenderPassColorAttachmentDescriptor* mtlColorAttDesc = mtlRPDesc.colorAttachments[caIdx];
++		id<MTLTexture> mtlResolveTex = mtlColorAttDesc.resolveTexture;
++		if ( !mtlResolveTex || mtlResolveTex.textureType == MTLTextureType3D ) { continue; }
++
++		NSUInteger level = mtlColorAttDesc.resolveLevel;
++		NSUInteger width = max<NSUInteger>(mtlResolveTex.width >> level, 1);
++		NSUInteger height = max<NSUInteger>(mtlResolveTex.height >> level, 1);
++		id<MTLTexture> mtlScratchTex = getCommandEncodingPool()->getAreaResolveMTLTexture(mtlResolveTex.pixelFormat, width, height);
++		if ( !mtlScratchTex ) { continue; }
++
++		_areaResolves.push_back({mtlScratchTex, mtlResolveTex, level, mtlColorAttDesc.resolveSlice});
++		mtlColorAttDesc.resolveTexture = mtlScratchTex;
++		mtlColorAttDesc.resolveLevel = 0;
++		mtlColorAttDesc.resolveSlice = 0;
++		mtlColorAttDesc.resolveDepthPlane = 0;
++	}
++}
++
++void MVKCommandEncoder::copyAreaResolves() {
++	if (_areaResolves.empty()) { return; }
++
++	MVKSmallVector<MVKAreaResolve, kMVKDefaultAttachmentCount> areaResolves(_areaResolves);
++	_areaResolves.clear();
++
++	id<MTLBlitCommandEncoder> mtlBlitEnc = getMTLBlitEncoder(kMVKCommandUseResolveSubpassAttachment);
++	for (auto& ar : areaResolves) {
++		NSUInteger width = ar.scratch.width, height = ar.scratch.height;
++		NSUInteger x = min<NSUInteger>(max(_renderArea.offset.x, 0), width);
++		NSUInteger y = min<NSUInteger>(max(_renderArea.offset.y, 0), height);
++		NSUInteger w = min<NSUInteger>(_renderArea.extent.width, width - x);
++		NSUInteger h = min<NSUInteger>(_renderArea.extent.height, height - y);
++		if ( !w || !h ) { continue; }
++		[mtlBlitEnc copyFromTexture: ar.scratch
++						sourceSlice: 0
++						sourceLevel: 0
++					   sourceOrigin: MTLOriginMake(x, y, 0)
++						 sourceSize: MTLSizeMake(w, h, 1)
++						  toTexture: ar.resolve
++				   destinationSlice: ar.slice
++				   destinationLevel: ar.level
++				  destinationOrigin: MTLOriginMake(x, y, 0)];
++	}
++}
++
+ void MVKCommandEncoder::restartMetalRenderPassIfNeeded() {
+ 	if ( !_mtlRenderEncoder || _state.needsMetalRenderPassRestart() ) {
+ 		encodeStoreActions(true);
+@@ -1051,6 +1112,7 @@ static MVKBarrierStage commandUseToBarrierStage(MVKCommandUse use) {
+ 	endMetalEncoding(_mtlRenderEncoder);
+ 
+ 	getSubpass()->resolveUnresolvableAttachments(this, _attachments.contents());
++	copyAreaResolves();
+ 	endCurrentMetalEncoding();
+ 
+     _occlusionQueryState.endMetalRenderPass(this);
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.h b/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.h
+index 99133b5..219503f 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.h
+@@ -115,6 +115,9 @@ public:
+ 	/** Returns a MTLComputePipelineState for resolving an image. */
+ 	id<MTLComputePipelineState> getCmdResolveColorImageMTLComputePipelineState(MVKFormatType type, bool isTextureArray);
+ 
++	/** Inquiline: a scratch texture Metal resolves into when only part of an attachment is rendered (MVKCommandEncoder::redirectResolvesOutsideRenderArea). */
++	id<MTLTexture> getAreaResolveMTLTexture(MTLPixelFormat mtlPixFmt, NSUInteger width, NSUInteger height);
++
+ 	/** Returns a MTLComputePipelineState for populating an indirect index buffer from a non-indexed indirect buffer. */
+ 	id<MTLComputePipelineState> getCmdDrawIndirectPopulateIndexesMTLComputePipelineState();
+ 
+@@ -155,6 +158,7 @@ protected:
+     std::unordered_map<MVKMTLDepthStencilDescriptorData, id<MTLDepthStencilState>> _mtlDepthStencilStates;
+     std::unordered_map<MVKImageDescriptorData, MVKImage*> _transferImages;
+     std::unordered_map<MVKBufferDescriptorData, MVKBuffer*> _transferBuffers;
++	std::unordered_map<uint64_t, id<MTLTexture>> _areaResolveTextures;
+     std::unordered_map<MVKBufferDescriptorData, MVKDeviceMemory*> _transferBufferMemory;
+     MVKMTLBufferAllocator _mtlBufferAllocator;
+     MVKMTLBufferAllocator _privateMtlBufferAllocator;
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.mm b/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.mm
+index 5711340..9a808db 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.mm
+@@ -165,6 +165,29 @@ static constexpr uint32_t getRenderpassLoadStoreStateIndex(MVKFormatType type, b
+ 	MVK_ENC_REZ_ACCESS(_mtlConvertUint8IndicesComputePipelineState, newConvertUint8IndicesMTLComputePipelineState(_commandPool));
+ }
+ 
++id<MTLTexture> MVKCommandEncodingPool::getAreaResolveMTLTexture(MTLPixelFormat mtlPixFmt, NSUInteger width, NSUInteger height) {
++	uint64_t key = ((uint64_t)mtlPixFmt << 40) | ((uint64_t)width << 20) | (uint64_t)height;
++	lock_guard<mutex> lock(_lock);
++	auto found = _areaResolveTextures.find(key);
++	if (found != _areaResolveTextures.end()) { return found->second; }
++
++	// A few sizes are in use at a time; past that, start over. A texture still used by a
++	// command buffer in flight is kept alive by that command buffer.
++	if (_areaResolveTextures.size() >= 8) {
++		for (auto& pair : _areaResolveTextures) { [pair.second release]; }
++		_areaResolveTextures.clear();
++	}
++	MTLTextureDescriptor* mtlTexDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat: mtlPixFmt
++																						  width: width
++																						 height: height
++																					  mipmapped: NO];
++	mtlTexDesc.storageMode = MTLStorageModePrivate;
++	mtlTexDesc.usage = MTLTextureUsageRenderTarget;
++	id<MTLTexture> mtlTex = [_commandPool->getMTLDevice() newTextureWithDescriptor: mtlTexDesc];	// retained
++	if (mtlTex) { _areaResolveTextures[key] = mtlTex; }
++	return mtlTex;
++}
++
+ void MVKCommandEncodingPool::clear() {
+ 	lock_guard<mutex> lock(_lock);
+ 	destroyMetalResources();
+@@ -197,6 +220,9 @@ static constexpr uint32_t getRenderpassLoadStoreStateIndex(MVKFormatType type, b
+     _mtlDepthStencilStates.clear();
+ 
+     for (auto& pair : _transferImages) { mvkDev->destroyImage(pair.second, nullptr); }
++
++	for (auto& pair : _areaResolveTextures) { [pair.second release]; }
++	_areaResolveTextures.clear();
+     _transferImages.clear();
+ 
+     for (auto& pair : _transferBuffers) { mvkDev->destroyBuffer(pair.second, nullptr); }

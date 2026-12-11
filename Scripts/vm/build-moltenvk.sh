@@ -25,7 +25,7 @@ for patch in "$ROOT"/Scripts/vm/patches/spirv-cross/*.patch; do
     git -C "$SRC/SPIRV-Cross" apply --reverse --check "$patch" 2>/dev/null || git -C "$SRC/SPIRV-Cross" apply "$patch"
 done
 
-# Inquiline's changes to MoltenVK itself: shaders compile at the same time, every refused command buffer is logged, and a missing Metal event fails only its app.
+# Inquiline's changes to MoltenVK itself: shaders compile at the same time, every refused command buffer is logged, a missing Metal event fails only its app, and a multisample resolve stays inside the render area.
 for patch in "$ROOT"/Scripts/vm/patches/moltenvk/*.patch; do
     git -C "$SRC/MoltenVK" apply --reverse --check "$patch" 2>/dev/null || git -C "$SRC/MoltenVK" apply "$patch"
 done
