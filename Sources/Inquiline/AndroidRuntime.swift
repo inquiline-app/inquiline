@@ -826,7 +826,9 @@ final class AndroidRuntime {
     /// so Chrome, which reads them as they come, shows a video under a page's blur in its colors.
     /// 49: the sound driver takes Android's sound in a tablet's period, 10 ms, and keeps the
     /// card's buffer apart, at 40 ms as before.
-    private static let diskRevision = 49
+    /// 50, 51: (tests of apps sharing Android's one screen, withdrawn.)
+    /// 52: puts back what 49 had, over a disk that had 50 or 51.
+    private static let diskRevision = 52
 
     private var builtInScreen: ScrcpySession.Screen { ScrcpySession.Resolution.forThisMac.screen(landscape: false) }
     /// The VM's memory map fits the 36-bit (64 GB) address space Apple's M1 and M2 give a VM:
