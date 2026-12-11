@@ -13,9 +13,13 @@ enum AppShortcuts {
         let icon: NSImage
         /// The app's own version, shown in Finder's Get Info as a Mac app's is.
         var version: String?
+        /// Says which icon `icon` is, as Launcher3's icon cache keeps a version with each icon:
+        /// while it's the one the app already has, its icon isn't drawn again. Nil draws it.
+        var iconStamp: String? = nil
     }
 
     static let packageKey = "InquilinePackage"
+    private static let iconStampKey = "InquilineIconStamp"
     static let mainIdentifier = "io.github.inquiline-app.Inquiline"
 
     /// Which program an app was made from. Its copy can't be compared byte for byte, as each
@@ -332,7 +336,6 @@ enum AppShortcuts {
         let serverFile = contents.appendingPathComponent("Resources/scrcpy-server")
         let framesFile = contents.appendingPathComponent("Resources/libinquiline-frames.so")
         let infoFile = contents.appendingPathComponent("Info.plist")
-        let icon = icns(app.icon)
         let info: NSMutableDictionary = [
             "CFBundleExecutable": "app",
             // Bundle identifiers can't hold underscores.
@@ -347,6 +350,7 @@ enum AppShortcuts {
             orientationKey: app.orientation.rawValue,
             programKey: fingerprint,
         ]
+        if let stamp = app.iconStamp { info.setValue(stamp, forKey: iconStampKey) }
         if let home = AndroidRuntime.testHome { info.setValue(home.path, forKey: homeKey) }
         // A game is one to macOS too: in full screen it gets Game Mode, as Mac games do.
         if app.isGame {
@@ -360,8 +364,15 @@ enum AppShortcuts {
            !NSRunningApplication.runningApplications(withBundleIdentifier: identifier).isEmpty {
             return true
         }
-        // The fingerprint in its Info.plist says whether it has the current program.
-        if NSDictionary(contentsOf: infoFile) == info, (try? Data(contentsOf: iconFile)) == icon {
+        // The fingerprint in its Info.plist says whether it has the current program, and the
+        // icon's stamp whether it has the current icon: an app that has both is left as it is,
+        // its icon not drawn again, as a phone's launcher redraws only an app that changed.
+        let current = NSDictionary(contentsOf: infoFile) == info
+        if current, app.iconStamp != nil, files.fileExists(atPath: iconFile.path) {
+            return true
+        }
+        let icon = icns(app.icon)
+        if current, (try? Data(contentsOf: iconFile)) == icon {
             return true
         }
 

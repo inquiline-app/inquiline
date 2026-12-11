@@ -92,6 +92,13 @@ final class Library {
         changed()
     }
 
+    /// Which icon the app has: its file's size and time, which a new icon changes. Nil without one.
+    func iconStamp(package: String) -> String? {
+        guard let values = try? iconURL(package).resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
+              let size = values.fileSize, let date = values.contentModificationDate else { return nil }
+        return "\(size)-\(Int(date.timeIntervalSince1970 * 1000))"
+    }
+
     func icon(package: String) -> NSImage {
         if let cached = icons[package] { return cached }
         if let image = NSImage(contentsOf: iconURL(package)) {

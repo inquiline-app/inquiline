@@ -687,7 +687,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         // An app is only given a shortcut once its name is known.
         let apps = library.apps.filter { $0.label != $0.package }.map {
             AppShortcuts.App(package: $0.package, label: $0.label, orientation: $0.orientation ?? .both,
-                             isGame: $0.isGame ?? false, icon: library.icon(package: $0.package), version: $0.version)
+                             isGame: $0.isGame ?? false, icon: library.icon(package: $0.package), version: $0.version,
+                             iconStamp: library.iconStamp(package: $0.package))
         }
         AppShortcuts.sync(apps, done: done)
     }
