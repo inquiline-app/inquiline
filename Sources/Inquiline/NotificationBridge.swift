@@ -196,6 +196,12 @@ final class NotificationBridge: NSObject, UNUserNotificationCenterDelegate {
         // the keyboard each window plugs in for the Mac's, whose layout already follows the
         // Mac's; nothing for the user to do.
         if package == "android", parts.count > 2, parts[2] == "19" { return }
+        // Android's "certificate authority installed" (NOTE_SSL_CERT_INFO, 33): about the ad
+        // blocker's authority, which Inquiline puts in the user's store for Chrome
+        // (AndroidRuntime.trustAdBlockAuthority). Android shows it at every start until it's
+        // approved, and drops approvals while there's no screen lock, which Android here has
+        // none of; nothing for the user to do.
+        if package == "android", parts.count > 3, parts[2] == "33", parts[3] == "DevicePolicyManager" { return }
         let title = body["title"] as? String ?? ""
         let text = body["text"] as? String ?? ""
         // The time the app gives the message too: the same words sent again are a new message.
