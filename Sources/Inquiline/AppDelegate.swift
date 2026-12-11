@@ -14,7 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
     /// Installing one quits Inquiline, which stops its apps and Android first.
     private var updater: SPUStandardUpdaterController?
     private var library: Library!
-    private let launchQueue = DispatchQueue(label: "inquiline.launch")
+    private let launchQueue = DispatchQueue(label: "inquiline.launch", autoreleaseFrequency: .workItem)
     private let terminationSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
     private var busy = 0
     private var status: String? {

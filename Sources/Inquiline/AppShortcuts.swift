@@ -60,7 +60,10 @@ enum AppShortcuts {
     /// Called on a background queue with the package of an app the user moved to the Trash.
     static var onRemoved: ((String) -> Void)?
 
-    private static let queue = DispatchQueue(label: "inquiline.shortcuts")
+    /// Each sync draws every app's icon anew: what a block makes is let go when the block ends, as
+    /// a GCD queue otherwise keeps it until its thread retires, and the icons of many syncs in a
+    /// row, as when Google Play updates apps, held gigabytes.
+    private static let queue = DispatchQueue(label: "inquiline.shortcuts", autoreleaseFrequency: .workItem)
     /// Where each app is, by package, as bookmarks: like Finder's aliases they follow an app the
     /// user moves, so it can live in any folder they like.
     /// A test copy (INQUILINE_HOME) keeps its own, as it shares Inquiline's settings.
@@ -97,7 +100,7 @@ enum AppShortcuts {
             var locations: [String: URL] = [:]
             var kept: [String: Data] = [:]
             var moves: [URL: URL] = [:]
-            for (package, app) in wanted {
+            for (package, app) in wanted { autoreleasepool {
                 var bundle = found[package] ?? place(for: app, in: folder)
                 // One left in Inquiline's own folder, or where apps were before, moves to theirs
                 // once it can; one the user put elsewhere stays.
@@ -124,7 +127,7 @@ enum AppShortcuts {
                     locations[package] = bundle
                     kept[package] = try? bundle.bookmarkData()
                 }
-            }
+            } }
             places = kept
             trashed.forEach { onRemoved?($0) }
             // Inquiline's own folder goes once it has no apps left; Finder's files in it don't count.
