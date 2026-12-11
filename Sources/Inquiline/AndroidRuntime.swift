@@ -1436,7 +1436,7 @@ final class AndroidRuntime {
 
     /// The apps the user has in Android: Inquiline's own helper isn't one.
     func installedPackages() throws -> [String] {
-        try shell("cmd package list packages -3; cmd package list packages \(Self.playStorePackage)")
+        let packages = try shell("cmd package list packages -3; cmd package list packages \(Self.playStorePackage)")
             .split(whereSeparator: \.isNewline)
             .compactMap { line in
                 let text = line.trimmingCharacters(in: .whitespaces)
@@ -1444,6 +1444,17 @@ final class AndroidRuntime {
             }
             // Inquiline's own helpers inside Android, which the user never sees.
             .filter { $0 != NotificationBridge.agent && $0 != KDEConnect.package }
+        // As on a phone's home screen, only apps that open: Google Play installs parts of
+        // Android as apps (SafetyCore, Key Verifier, Developer Verifier) that have no screen.
+        let launchable = Set(try shell("cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER")
+            .split(whereSeparator: \.isNewline)
+            .compactMap { line -> String? in
+                let text = line.trimmingCharacters(in: .whitespaces)
+                guard let slash = text.firstIndex(of: "/"), !text.contains(" ") else { return nil }
+                return String(text[..<slash])
+            })
+        // Should Android not answer, no app is dropped for it.
+        return launchable.isEmpty ? packages : packages.filter(launchable.contains)
     }
 
     /// The launcher already renders each app's icon, adaptive ones included, and
