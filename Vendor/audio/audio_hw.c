@@ -53,9 +53,11 @@
  * the clock, and a thread of its own hands the ring to the card. Android's mixer never waits on
  * the card, so a VM held up for a moment, as while a game loads, doesn't stall it, and the card
  * can hold little. Sizes can be tuned without building again (vendor.inquiline.audio.*). */
-#define OUTPUT_BUFFER_MS_DEFAULT  40 /* what Android writes at a time */
-#define RING_BUFFERS_DEFAULT       1 /* the ring holds this many of those */
-#define CARD_PERIODS_DEFAULT       4 /* the card holds one buffer, in this many periods */
+#define OUTPUT_BUFFER_MS_DEFAULT  10 /* what Android writes at a time, a phone's or tablet's period */
+#define RING_BUFFERS_DEFAULT       4 /* the ring holds this many of those */
+#define CARD_MS_DEFAULT           40 /* what the card holds, apart from Android's period, */
+#define CARD_PERIODS_DEFAULT       4 /* in this many periods, so the VM's moments of delay
+                                      * don't break up the sound */
 
 #define CARD 0
 #define CARD_DEVICE 0
@@ -109,6 +111,7 @@ struct stub_stream_out {
     struct audio_stream_out stream;
     struct sink *sink;
     unsigned ring_buffers, card_periods;
+    size_t card_frames;     /* what the card holds */
     uint64_t frames_before; /* frames played by earlier sinks, as Android counts from the start */
     uint64_t last_position; /* the last presentation position told, which never goes back */
     uint32_t sample_rate;
@@ -201,8 +204,9 @@ static struct sink *sink_open(struct stub_stream_out *out)
     unsigned channels = audio_channel_count_from_out_mask(out->channel_mask);
     sink->rate = out->sample_rate;
     sink->frame_size = audio_stream_out_frame_size(&out->stream);
-    sink->period_frames = out->frame_count / out->card_periods;
+    sink->period_frames = out->card_frames / out->card_periods;
     sink->ring_frames = out->frame_count * out->ring_buffers;
+    if (sink->ring_frames < out->card_frames) sink->ring_frames = out->card_frames;
     sink->capacity = sink->ring_frames + (size_t)out->sample_rate * MAX_LEAD_MS / 1000;
     sink->hold = last_hold;
     struct pcm_config config = {
@@ -434,7 +438,7 @@ static uint32_t out_get_latency(const struct audio_stream_out *stream)
      * pictures by it, not by the presentation position, then keep in step too. Before any sound
      * has played: the ring and the card, as goldfish reports it. */
     if (heard_after_ms > 0) return heard_after_ms;
-    return (uint32_t)(out->frame_count * (out->ring_buffers + 1) * 1000 / out->sample_rate);
+    return (uint32_t)((out->frame_count * out->ring_buffers + out->card_frames) * 1000 / out->sample_rate);
 }
 
 static int out_set_volume(struct audio_stream_out *stream, float left,
@@ -741,8 +745,11 @@ static int adev_open_output_stream(struct audio_hw_device *dev,
     out->card_periods = audio_property("vendor.inquiline.audio.card_periods", CARD_PERIODS_DEFAULT);
     if (out->card_periods < 2) out->card_periods = 2;
     /* Whole periods of 16 frames, as goldfish aligns them. */
-    out->frame_count = (samples_per_milliseconds(buffer_ms, out->sample_rate, 1)
+    out->frame_count = (samples_per_milliseconds(buffer_ms, out->sample_rate, 1) / 16) * 16;
+    unsigned card_ms = audio_property("vendor.inquiline.audio.card_ms", CARD_MS_DEFAULT);
+    out->card_frames = (samples_per_milliseconds(card_ms, out->sample_rate, 1)
                         / (16 * out->card_periods)) * 16 * out->card_periods;
+    if (out->card_frames < out->frame_count) out->card_frames = out->frame_count;
 
     ALOGV("adev_open_output_stream: sample_rate: %u, channels: %x, format: %d,"
           " frames: %zu", out->sample_rate, out->channel_mask, out->format,

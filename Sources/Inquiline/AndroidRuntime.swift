@@ -824,7 +824,9 @@ final class AndroidRuntime {
     /// 47: Linux's Xbox controller driver (hid-microsoft), so a game's rumble reaches the Mac.
     /// 48: the Vulkan driver keeps a video's color planes in Vulkan's order (patches/mesa 0102),
     /// so Chrome, which reads them as they come, shows a video under a page's blur in its colors.
-    private static let diskRevision = 48
+    /// 49: the sound driver takes Android's sound in a tablet's period, 10 ms, and keeps the
+    /// card's buffer apart, at 40 ms as before.
+    private static let diskRevision = 49
 
     private var builtInScreen: ScrcpySession.Screen { ScrcpySession.Resolution.forThisMac.screen(landscape: false) }
     /// The VM's memory map fits the 36-bit (64 GB) address space Apple's M1 and M2 give a VM:
