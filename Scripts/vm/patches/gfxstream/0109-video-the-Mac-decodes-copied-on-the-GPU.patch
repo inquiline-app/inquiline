@@ -578,9 +578,9 @@
 +        @autoreleasepool {
 +            id<MTLCommandBuffer> commands = [mtlQueue commandBuffer];
 +            id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
-+            // The ColorBuffer's planes: Y, then the first and second chroma in YV12's memory
-+            // order, Cr and Cb; the IOSurface's: Y, Cb, Cr.
-+            const int sourcePlane[3] = {0, 2, 1};
++            // The ColorBuffer's planes and the IOSurface's are both in Vulkan's order: Y, Cb, Cr
++            // (patches/gfxstream 0107, patches/mesa 0102).
++            const int sourcePlane[3] = {0, 1, 2};
 +            for (int i = 0; i < 3; i++) {
 +                int plane = sourcePlane[i];
 +                MTLTextureDescriptor* descriptor = [MTLTextureDescriptor

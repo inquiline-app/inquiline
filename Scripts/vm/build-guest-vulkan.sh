@@ -29,6 +29,7 @@ chmod +x "$BUILD/pkg-config"
 # AOSP defines ANDROID; the NDK only __ANDROID__.
 sed -e "s#pkg-config = .*#pkg-config = '$BUILD/pkg-config'#" \
     -e "s#^cpp_link_args = .*#&\nc_args = ['-DANDROID']\ncpp_args = ['-DANDROID']#" \
+    -e "s#/Applications/AndroidNDK13750724.app/Contents/NDK#${NDK_HOME:-/Applications/AndroidNDK13750724.app/Contents/NDK}#" \
     Research/linux-gpu/android-aarch64.ini > "$BUILD/cross.ini"
 
 (cd "$MESA" && meson setup "$BUILD/mesa" --cross-file "$BUILD/cross.ini" -Dplatforms=android -Dplatform-sdk-version=35 \
@@ -36,7 +37,7 @@ sed -e "s#pkg-config = .*#pkg-config = '$BUILD/pkg-config'#" \
     -Dgbm=disabled -Dopengl=false -Degl=disabled -Dgles1=disabled -Dgles2=disabled -Dglx=disabled \
     -Dbuildtype=release -Db_ndebug=true)
 ninja -C "$BUILD/mesa" src/gfxstream/guest/vulkan/libvulkan_gfxstream.so
-STRIP=$(sed -n "s/^strip = '\(.*\)'/\1/p" Research/linux-gpu/android-aarch64.ini)
+STRIP=$(sed -n "s/^strip = '\(.*\)'/\1/p" "$BUILD/cross.ini")
 # build-disk.sh takes it with the other guest libraries.
 "$STRIP" -o "$BUILD/vulkan.gfxstream.so" "$BUILD/mesa/src/gfxstream/guest/vulkan/libvulkan_gfxstream.so"
 ls -la "$BUILD/vulkan.gfxstream.so"

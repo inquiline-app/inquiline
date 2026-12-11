@@ -822,7 +822,9 @@ final class AndroidRuntime {
     /// 46: an accelerometer and a gyroscope (Vendor/sensors), which a game controller's motion
     /// moves, so games steer and aim by tilting as on a phone.
     /// 47: Linux's Xbox controller driver (hid-microsoft), so a game's rumble reaches the Mac.
-    private static let diskRevision = 47
+    /// 48: the Vulkan driver keeps a video's color planes in Vulkan's order (patches/mesa 0102),
+    /// so Chrome, which reads them as they come, shows a video under a page's blur in its colors.
+    private static let diskRevision = 48
 
     private var builtInScreen: ScrcpySession.Screen { ScrcpySession.Resolution.forThisMac.screen(landscape: false) }
     /// The VM's memory map fits the 36-bit (64 GB) address space Apple's M1 and M2 give a VM:
