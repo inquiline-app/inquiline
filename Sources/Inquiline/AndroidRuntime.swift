@@ -829,7 +829,9 @@ final class AndroidRuntime {
     /// 50, 51: (tests of apps sharing Android's one screen, withdrawn.)
     /// 52: puts back what 49 had, over a disk that had 50 or 51.
     /// 53: an app's screen turning keeps its animation when Android's main screen turns too.
-    private static let diskRevision = 53
+    /// 54: the sound driver drops sound left waiting for a card that started late, as goldfish's
+    /// does, so sound starts and stops about 200 ms sooner after play and pause.
+    private static let diskRevision = 54
 
     private var builtInScreen: ScrcpySession.Screen { ScrcpySession.Resolution.forThisMac.screen(landscape: false) }
     /// The VM's memory map fits the 36-bit (64 GB) address space Apple's M1 and M2 give a VM:

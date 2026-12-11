@@ -160,6 +160,11 @@ static void *sink_play(void *arg)
             pthread_cond_wait(&sink->changed, &sink->lock);
             continue;
         }
+        /* The card behind: sound waits for it beyond the ring and what is held back for the
+         * picture, as when it starts late. The oldest is dropped, as goldfish's sink makes room
+         * (makeRoomForProduce), so it is heard as soon after Android writes it as before. */
+        size_t keep = sink->ring_frames + (size_t)sink->hold + sink->period_frames;
+        if (sink->received - sink->played > keep) sink->played = sink->received - keep;
         size_t at = sink->played % sink->capacity;
         size_t frames = sink->received - sink->played;
         if (frames > sink->period_frames) frames = sink->period_frames;
