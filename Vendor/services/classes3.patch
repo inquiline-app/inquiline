@@ -395,3 +395,157 @@ diff -ru o3/com/android/server/wm/WindowToken.smali out-classes3.dex/com/android
      .line 331
      sget-object v0, Lcom/android/internal/protolog/ProtoLogImpl_704172511$Cache;->WM_DEBUG_FOCUS_enabled:[Z
  
+diff -ru o3/com/android/server/wm/Transition.smali out-classes3.dex/com/android/server/wm/Transition.smali
+--- o3/com/android/server/wm/Transition.smali	2026-12-11 19:00:45
++++ out-classes3.dex/com/android/server/wm/Transition.smali	2026-12-11 19:00:50
+@@ -5972,6 +5972,14 @@
+     .line 891
+     :cond_6c
+     :goto_6c
++    # Inquiline: a screen that is off doesn't take the animation from a screen that is on in
++    # the same transition (an app's screen turning while Android's unseen main screen turns).
++    invoke-virtual {p0}, Lcom/android/server/wm/Transition;->inquilineShowsOnScreen()Z
++
++    move-result v0
++
++    if-nez v0, :cond_72
++
+     iget p1, p0, Lcom/android/server/wm/Transition;->mFlags:I
+ 
+     or-int/lit16 p1, p1, 0x400
+@@ -12713,4 +12721,114 @@
+ 
+     :cond_1b
+     return-void
++.end method
++
++# Inquiline: whether a screen this transition changes is on.
++.method public inquilineShowsOnScreen()Z
++    .registers 6
++
++    iget-object v0, p0, Lcom/android/server/wm/Transition;->mTargetDisplays:Ljava/util/ArrayList;
++
++    const/4 v1, 0x0
++
++    :loop
++    invoke-virtual {v0}, Ljava/util/ArrayList;->size()I
++
++    move-result v2
++
++    if-ge v1, v2, :none
++
++    invoke-virtual {v0, v1}, Ljava/util/ArrayList;->get(I)Ljava/lang/Object;
++
++    move-result-object v2
++
++    check-cast v2, Lcom/android/server/wm/DisplayContent;
++
++    invoke-virtual {v2}, Lcom/android/server/wm/DisplayContent;->getDisplayPolicy()Lcom/android/server/wm/DisplayPolicy;
++
++    move-result-object v3
++
++    invoke-virtual {v3}, Lcom/android/server/wm/DisplayPolicy;->isScreenOnFully()Z
++
++    move-result v3
++
++    if-eqz v3, :next
++
++    invoke-virtual {v2}, Lcom/android/server/wm/DisplayContent;->getDisplayInfo()Landroid/view/DisplayInfo;
++
++    move-result-object v3
++
++    iget v3, v3, Landroid/view/DisplayInfo;->state:I
++
++    const/4 v4, 0x1
++
++    if-eq v3, v4, :next
++
++    return v4
++
++    :next
++    add-int/lit8 v1, v1, 0x1
++
++    goto :loop
++
++    :none
++    const/4 v0, 0x0
++
++    return v0
++.end method
++
++# Inquiline: whether two transitions change different screens only, as an app's screen and
++# Android's main screen: one doesn't wait for or cut short the other's animation, as Android
++# already lets the recent apps run beside another transition.
++.method public static inquilineOnOtherDisplays(Lcom/android/server/wm/Transition;Lcom/android/server/wm/Transition;)Z
++    .registers 6
++
++    iget-object v0, p0, Lcom/android/server/wm/Transition;->mTargetDisplays:Ljava/util/ArrayList;
++
++    iget-object v1, p1, Lcom/android/server/wm/Transition;->mTargetDisplays:Ljava/util/ArrayList;
++
++    invoke-virtual {v0}, Ljava/util/ArrayList;->isEmpty()Z
++
++    move-result v2
++
++    if-nez v2, :shared
++
++    invoke-virtual {v1}, Ljava/util/ArrayList;->isEmpty()Z
++
++    move-result v2
++
++    if-nez v2, :shared
++
++    const/4 v2, 0x0
++
++    :loop
++    invoke-virtual {v0}, Ljava/util/ArrayList;->size()I
++
++    move-result v3
++
++    if-ge v2, v3, :apart
++
++    invoke-virtual {v0, v2}, Ljava/util/ArrayList;->get(I)Ljava/lang/Object;
++
++    move-result-object v3
++
++    invoke-virtual {v1, v3}, Ljava/util/ArrayList;->contains(Ljava/lang/Object;)Z
++
++    move-result v4
++
++    if-nez v4, :shared
++
++    add-int/lit8 v2, v2, 0x1
++
++    goto :loop
++
++    :apart
++    const/4 v0, 0x1
++
++    return v0
++
++    :shared
++    const/4 v0, 0x0
++
++    return v0
+ .end method
+diff -ru o3/com/android/server/wm/TransitionController.smali out-classes3.dex/com/android/server/wm/TransitionController.smali
+--- o3/com/android/server/wm/TransitionController.smali	2026-12-11 19:00:45
++++ out-classes3.dex/com/android/server/wm/TransitionController.smali	2026-12-11 19:00:50
+@@ -333,6 +333,17 @@
+ .method public static getIsIndependent(Lcom/android/server/wm/Transition;Lcom/android/server/wm/Transition;)Z
+     .registers 9
+ 
++    # Inquiline: transitions of different screens are independent.
++    invoke-static {p0, p1}, Lcom/android/server/wm/Transition;->inquilineOnOtherDisplays(Lcom/android/server/wm/Transition;Lcom/android/server/wm/Transition;)Z
++
++    move-result v0
++
++    if-eqz v0, :inquiline_shared
++
++    return v0
++
++    :inquiline_shared
++
+     .line 1200
+     iget v0, p0, Lcom/android/server/wm/Transition;->mParallelCollectType:I
+ 

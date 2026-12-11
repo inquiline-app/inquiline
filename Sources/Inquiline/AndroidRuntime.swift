@@ -828,7 +828,8 @@ final class AndroidRuntime {
     /// card's buffer apart, at 40 ms as before.
     /// 50, 51: (tests of apps sharing Android's one screen, withdrawn.)
     /// 52: puts back what 49 had, over a disk that had 50 or 51.
-    private static let diskRevision = 52
+    /// 53: an app's screen turning keeps its animation when Android's main screen turns too.
+    private static let diskRevision = 53
 
     private var builtInScreen: ScrcpySession.Screen { ScrcpySession.Resolution.forThisMac.screen(landscape: false) }
     /// The VM's memory map fits the 36-bit (64 GB) address space Apple's M1 and M2 give a VM:
