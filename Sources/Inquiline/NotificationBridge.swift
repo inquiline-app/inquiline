@@ -15,7 +15,7 @@ final class NotificationBridge: NSObject, UNUserNotificationCenterDelegate {
     static let shared = NotificationBridge()
 
     static let agent = "io.github.inquiline.notifications"
-    static let agentVersion = 59
+    static let agentVersion = 60
     private static let socket = "localabstract:inquiline-notifications"
 
     /// Opens an app's window, given its package; with true, without starting the app, whose
@@ -31,18 +31,6 @@ final class NotificationBridge: NSObject, UNUserNotificationCenterDelegate {
     private var connecting = false
     /// What each shown notification said, so an update that changes nothing doesn't alert again.
     private var shown: [String: String] = [:]
-    /// The time of each notification shown, by Android's key: the one its app gives what it
-    /// tells (Notification.when, a mail's, a chat's last message's), which the helper reads, as
-    /// KDE Connect sends when it was posted. Kept while Android restarts, which loses its
-    /// notifications, and the apps post them again: one with the same time is the same message,
-    /// which alerted already, and isn't shown again, even when the user closed it on the Mac.
-    /// Only keys and times: nothing of what they say. A key goes when Android removes it.
-    private static let timesKey = "NotificationTimes"
-    private var times: [String: String] = UserDefaults.standard.dictionary(forKey: timesKey) as? [String: String] ?? [:] {
-        didSet { UserDefaults.standard.set(times, forKey: Self.timesKey) }
-    }
-    /// Notifications waiting for their time from the helper, by key.
-    private var waitingForTime: [String: [[String: Any]]] = [:]
 
     private static let replyCategory = "reply"
     private static let plainCategory = "plain"
@@ -185,10 +173,6 @@ final class NotificationBridge: NSObject, UNUserNotificationCenterDelegate {
             DesktopWidgets.shared.tapDone(key: key)
             return
         }
-        if let key = message["notificationTime"] as? String {
-            timeArrived(key: key, when: (message["when"] as? NSNumber)?.int64Value ?? 0)
-            return
-        }
         if let location = message["location"] as? String {
             LocationBridge.shared.set(wanted: location == "start")
             return
@@ -202,8 +186,6 @@ final class NotificationBridge: NSObject, UNUserNotificationCenterDelegate {
         if body["isCancel"] as? Bool == true {
             if shown[key] != nil { AppLog.write("Notification removed in Android, so on the Mac too") }
             shown[key] = nil
-            times[key] = nil
-            waitingForTime[key] = nil
             center.removeDeliveredNotifications(withIdentifiers: [key])
             return
         }
@@ -220,31 +202,17 @@ final class NotificationBridge: NSObject, UNUserNotificationCenterDelegate {
         // approved, and drops approvals while there's no screen lock, which Android here has
         // none of; nothing for the user to do.
         if package == "android", parts.count > 3, parts[2] == "33", parts[3] == "DevicePolicyManager" { return }
-        // Its own time first, from the helper.
-        guard let when = body["when"] as? Int64 else {
-            askTime(key: key, body: body)
-            return
-        }
-        let time = when > 0 ? String(when) : String(describing: body["time"] ?? "")
         let title = body["title"] as? String ?? ""
         let text = body["text"] as? String ?? ""
         // The time the app gives the message too: the same words sent again are a new message.
-        let said = title + "\n" + text + "\n" + time
+        let said = title + "\n" + text + "\n" + String(describing: body["time"] ?? "")
         // Already there when Android connected, or an update that changes nothing or asked to
         // alert once: kept, not alerted again.
         if shown[key] == said || body["silent"] as? Bool == true {
             if shown[key] != said { AppLog.write("Notification from \(package): an update, not shown again") }
             shown[key] = said
-            times[key] = time
             return
         }
-        // Posted again since Android started, as an unread mail is: it alerted already.
-        if shown[key] == nil, when > 0, times[key] == time {
-            shown[key] = said
-            AppLog.write("Notification from \(package): posted again after Android started, not shown again")
-            return
-        }
-        times[key] = time
         // A chat adding the user's own reply to the conversation, as after answering from the Mac:
         // nothing new for the user, as on a phone.
         if sentReplies[package].map({ !$0.isEmpty && text.hasSuffix($0) }) == true {
@@ -293,28 +261,6 @@ final class NotificationBridge: NSObject, UNUserNotificationCenterDelegate {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let file = folder.appendingPathComponent(UUID().uuidString + ".png")
         return (try? png.write(to: file)) != nil ? file : nil
-    }
-
-    /// Asks the helper for a notification's own time; without the helper, the time KDE Connect
-    /// sent stands.
-    private func askTime(key: String, body: [String: Any]) {
-        let first = waitingForTime[key] == nil
-        waitingForTime[key, default: []].append(body)
-        guard first, let data = try? JSONSerialization.data(withJSONObject: ["notificationTime": key]) else { return }
-        queue.async { [self] in
-            if connection >= 0 {
-                let line = [UInt8](data) + [10]
-                if write(connection, line, line.count) == line.count { return }
-            }
-            DispatchQueue.main.async { self.timeArrived(key: key, when: 0) }
-        }
-    }
-
-    private func timeArrived(key: String, when: Int64) {
-        for var body in waitingForTime.removeValue(forKey: key) ?? [] {
-            body["when"] = when
-            received("kdeconnect.notification", body)
-        }
     }
 
     private func send(_ command: [String: Any]) {
