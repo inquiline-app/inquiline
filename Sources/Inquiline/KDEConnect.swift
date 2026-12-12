@@ -28,6 +28,22 @@ final class KDEConnect {
     private let queue = DispatchQueue(label: "inquiline.kdeconnect")
     private var link: Link?
     private var connecting = false
+    private var peers: (me: Identity, android: Android)?
+
+    static let payloadPort = "inquiline.payloadPort"
+    static let payloadSize = "inquiline.payloadSize"
+
+    /// Fetches the payload a packet announced, as album art, on a background thread.
+    func payload(of body: [String: Any], done: @escaping (Data?) -> Void) {
+        guard let port = body[Self.payloadPort] as? Int, let size = body[Self.payloadSize] as? Int,
+              size > 0, size < 16 << 20 else { return done(nil) }
+        queue.async { [self] in
+            guard let peers else { return done(nil) }
+            DispatchQueue.global().async {
+                done(try? Link.payload(port: port, size: size, me: peers.me, android: peers.android))
+            }
+        }
+    }
 
     /// Called whenever Android is ready: connects once, and again when the connection ends
     /// while Android runs.
@@ -41,12 +57,15 @@ final class KDEConnect {
                 let android = try prepareAndroid(trusting: me)
                 let link = try Link.open(socket: AndroidRuntime.shared.kdeConnectSocket, me: me, android: android)
                 self.link = link
+                peers = (me, android)
                 link.send("kdeconnect.notification.request", ["request": true])
+                link.send(NowPlaying.request, ["requestPlayerList": true])
                 Thread.detachNewThread { [self] in
                     link.read { type, body in self.received?(type, body) }
                     queue.async { [self] in
                         if self.link === link { self.link = nil }
                     }
+                    DispatchQueue.main.async { NowPlaying.shared.clear() }
                     queue.asyncAfter(deadline: .now() + 3) { [self] in
                         if AndroidRuntime.shared.isRunning { start() }
                     }
@@ -249,9 +268,18 @@ final class KDEConnect {
                 close(fd)
                 throw RuntimeError("Android's KDE Connect closed the connection.")
             }
+            let link = try secure(fd: fd, me: me, android: android, server: true)
+            link.send("kdeconnect.identity", identity(me))
+            return link
+        }
+
+        /// TLS on a connected socket, pinned to Android's certificate: as the server on the
+        /// main connection, which Inquiline opens, and as the client on a payload's, which
+        /// Android listens for (KDE Connect's LanLink).
+        fileprivate static func secure(fd: Int32, me: Identity, android: Android, server: Bool) throws -> Link {
             let box = UnsafeMutablePointer<Int32>.allocate(capacity: 1)
             box.pointee = fd
-            guard let context = SSLCreateContext(nil, .serverSide, .streamType) else {
+            guard let context = SSLCreateContext(nil, server ? .serverSide : .clientSide, .streamType) else {
                 close(fd)
                 box.deallocate()
                 throw RuntimeError("No TLS for notifications.")
@@ -288,8 +316,12 @@ final class KDEConnect {
             SSLSetCertificate(context, [me.identity] as CFArray)
             SSLSetProtocolVersionMin(context, .tlsProtocol12)
             SSLSetProtocolVersionMax(context, .tlsProtocol12)
-            SSLSetClientSideAuthenticate(context, .alwaysAuthenticate)
-            SSLSetSessionOption(context, .breakOnClientAuth, true)
+            if server {
+                SSLSetClientSideAuthenticate(context, .alwaysAuthenticate)
+                SSLSetSessionOption(context, .breakOnClientAuth, true)
+            } else {
+                SSLSetSessionOption(context, .breakOnServerAuth, true)
+            }
             var status: OSStatus
             repeat {
                 status = SSLHandshake(context)
@@ -305,16 +337,35 @@ final class KDEConnect {
                 }
             } while status == errSSLWouldBlock
             guard status == noErr else { throw RuntimeError("The notifications connection's TLS failed (\(status)).") }
-            link.send("kdeconnect.identity", identity(me))
             return link
+        }
+
+        /// A packet's payload, as album art: Android listens on `port` until it's fetched,
+        /// over adb's stream to Android's own address, as KDE Connect's own port stays inside.
+        fileprivate static func payload(port: Int, size: Int, me: Identity, android: Android) throws -> Data {
+            let fd = try AdbClient.open("tcp:\(port)")
+            let link = try secure(fd: fd, me: me, android: android, server: false)
+            return link.readAll(limit: size)
+        }
+
+        private func readAll(limit: Int) -> Data {
+            var data = Data()
+            var chunk = [UInt8](repeating: 0, count: 64 * 1024)
+            while data.count < limit {
+                var count = 0
+                let status = SSLRead(context, &chunk, min(chunk.count, limit - data.count), &count)
+                if count > 0 { data.append(contentsOf: chunk[..<count]) }
+                if status != noErr && status != errSSLWouldBlock { break }
+            }
+            return data
         }
 
         private static func identity(_ me: Identity) -> [String: Any] {
             [
                 "deviceId": me.id, "deviceName": "Mac", "deviceType": "desktop", "protocolVersion": 8,
-                "incomingCapabilities": ["kdeconnect.notification"],
+                "incomingCapabilities": ["kdeconnect.notification", NowPlaying.packet],
                 "outgoingCapabilities": ["kdeconnect.notification.request", "kdeconnect.notification.reply",
-                                         "kdeconnect.notification.action"],
+                                         "kdeconnect.notification.action", NowPlaying.request],
             ]
         }
 
@@ -361,7 +412,13 @@ final class KDEConnect {
                     guard let packet = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                           let type = packet["type"] as? String else { continue }
                     if type == "kdeconnect.identity" { continue }
-                    handle(type, packet["body"] as? [String: Any] ?? [:])
+                    var body = packet["body"] as? [String: Any] ?? [:]
+                    // Where a payload waits, as album art, kept with the body.
+                    if let port = (packet["payloadTransferInfo"] as? [String: Any])?["port"] as? Int {
+                        body[KDEConnect.payloadPort] = port
+                        body[KDEConnect.payloadSize] = packet["payloadSize"] as? Int ?? 0
+                    }
+                    handle(type, body)
                 }
                 if status != noErr && status != errSSLWouldBlock { return }
             }

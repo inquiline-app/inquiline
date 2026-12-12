@@ -181,6 +181,10 @@ final class NotificationBridge: NSObject, UNUserNotificationCenterDelegate {
 
     /// A packet from Android's KDE Connect.
     private func received(_ type: String, _ body: [String: Any]) {
+        if type == NowPlaying.packet {
+            NowPlaying.shared.received(body)
+            return
+        }
         guard type == "kdeconnect.notification", let key = body["id"] as? String else { return }
         let center = UNUserNotificationCenter.current()
         if body["isCancel"] as? Bool == true {
