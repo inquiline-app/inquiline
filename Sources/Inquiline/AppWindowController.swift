@@ -2,9 +2,6 @@ import AppKit
 
 /// The window of one running Android app.
 final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, NSPopoverDelegate {
-    /// A Retina Mac shows two pixels a point; the app's screen has the window's pixels.
-    private static let pixelsPerPoint: CGFloat = 2
-
     let package: String
     let window: NSWindow
 

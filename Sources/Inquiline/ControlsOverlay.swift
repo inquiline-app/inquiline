@@ -202,8 +202,6 @@ final class ControlsOverlay: NSView {
             if !slid { step.path = nil }
             step.hold = slid || hold > 150 ? hold : nil
             set.controls[current.index].steps?[held.step] = step
-        default:
-            break
         }
         live = current
         needsDisplay = true

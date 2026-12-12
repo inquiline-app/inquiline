@@ -55,7 +55,7 @@ final class PictureSoundSync {
     /// The default output device's latency, in seconds: the device's, its stream's, its safety
     /// offset and its buffer, as Core Audio reports them.
     static func soundLatency() -> Double {
-        func value<T>(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope, _ empty: T) -> T {
+        func value<T: BitwiseCopyable>(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope, _ empty: T) -> T {
             var address = AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
             var result = empty
             var size = UInt32(MemoryLayout<T>.size)
