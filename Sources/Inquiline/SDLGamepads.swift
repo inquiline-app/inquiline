@@ -63,6 +63,8 @@ final class SDLGamepads {
     /// Each controller with motion sensors: its calibration, latest acceleration and last time.
     private var motion: [UInt32: (calibration: OpaquePointer, acceleration: [Float], time: UInt64)] = [:]
     private(set) var states: [UInt32: State] = [:]
+    /// The controllers that sense motion: a gyro, whatever their make, as SDL finds it.
+    private(set) var sensing: Set<UInt32> = []
     private var pads: [UInt32: OpaquePointer] = [:]
     private var timer: Timer?
 
@@ -166,6 +168,7 @@ final class SDLGamepads {
     private var controllersMessage: [UInt8] {
         var bytes = [Message.controllers.rawValue, UInt8(min(states.count, 255))]
         for id in ids.prefix(255) { Self.put(id, &bytes) }
+        for id in ids.prefix(255) { bytes.append(sensing.contains(id) ? 1 : 0) }
         return bytes
     }
 
@@ -262,6 +265,7 @@ final class SDLGamepads {
         pads = [:]
         motion = [:]
         states = [:]
+        sensing = []
         SDL_QuitSubSystem(SDL_INIT_GAMEPAD | SDL_INIT_SENSOR | SDL_INIT_HAPTIC)
     }
 
@@ -291,6 +295,8 @@ final class SDLGamepads {
             let now = Set((0..<count).map { Self.uint(message, 2 + $0 * 4) })
             for id in states.keys where !now.contains(id) { states[id] = nil }
             for id in now where states[id] == nil { states[id] = State() }
+            sensing = message.count >= 2 + count * 5
+                ? Set((0..<count).compactMap { message[2 + count * 4 + $0] == 1 ? Self.uint(message, 2 + $0 * 4) : nil }) : []
             NotificationCenter.default.post(name: Self.didChange, object: nil)
         case .state where message.count >= 33:
             let id = Self.uint(message, 1)
@@ -333,6 +339,7 @@ final class SDLGamepads {
                     if SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO), SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_GYRO, true) {
                         if SDL_GamepadHasSensor(pad, SDL_SENSOR_ACCEL) { SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_ACCEL, true) }
                         motion[id] = (inquiline_motion_create()!, [0, 9.80665, 0], 0)
+                        sensing.insert(id)
                     }
                 }
             case SDL_EVENT_GAMEPAD_REMOVED:
@@ -340,6 +347,7 @@ final class SDLGamepads {
                 if let pad = pads.removeValue(forKey: id) { SDL_CloseGamepad(pad) }
                 if let known = motion.removeValue(forKey: id) { inquiline_motion_destroy(known.calibration) }
                 states[id] = nil
+                sensing.remove(id)
                 plugged = true
             case SDL_EVENT_GAMEPAD_SENSOR_UPDATE:
                 sensed(event.gsensor)

@@ -42,6 +42,19 @@ final class GamepadBridge {
             case .head: "Head (AirPods or Camera) – Beta"
             }
         }
+
+        /// Whether it needs a controller that senses motion.
+        var needsSensing: Bool { self == .phoneTilt || self == .steering }
+
+        /// How to use it, in a line below the choice.
+        var help: String {
+            switch self {
+            case .off: ""
+            case .phoneTilt: "Tilt the controller like a phone lying flat; tilt games see it as the phone. Hold it how you like and press Calibrate."
+            case .steering: "Turn the controller like a steering wheel to steer; every button still works. Hold it level and press Calibrate."
+            case .head: "Turn your head to look around: AirPods' head tracking when they're in, otherwise the Mac's camera."
+            }
+        }
     }
 
     var motion: Motion = .off {

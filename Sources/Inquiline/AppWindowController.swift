@@ -111,6 +111,7 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(appResigned), name: NSApplication.didResignActiveNotification, object: nil)
         center.addObserver(self, selector: #selector(appActivated), name: NSApplication.didBecomeActiveNotification, object: nil)
+        center.addObserver(self, selector: #selector(updateMotionChoices), name: SDLGamepads.didChange, object: nil)
         AppLog.write("Screen of \(Int(displaySize.width)) by \(Int(displaySize.height)) pixels")
         connect(session)
         shareScreen()
@@ -159,6 +160,7 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
             return field
         }
         let mode = NSPopUpButton(frame: .zero, pullsDown: false)
+        mode.autoenablesItems = false
         for each in GamepadBridge.Motion.allCases {
             mode.addItem(withTitle: each.title)
             mode.lastItem?.representedObject = each.rawValue
@@ -171,7 +173,15 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
         slider.isContinuous = true
         let calibrate = NSButton(title: "Calibrate", target: self, action: #selector(calibrateMotion(_:)))
         calibrate.toolTip = "Takes how the controller or your head is held now as level, as a game's own calibration does"
-        let grid = NSGridView(views: [[label("Motion"), mode], [label("Sensitivity"), slider], [NSGridCell.emptyContentView, calibrate]])
+        // How to use the mode chosen, or why tilt and steering can't be chosen now.
+        let note = NSTextField(wrappingLabelWithString: "")
+        note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        note.textColor = .secondaryLabelColor
+        note.preferredMaxLayoutWidth = 200
+        let grid = NSGridView(views: [[label("Motion"), mode], [NSGridCell.emptyContentView, note],
+                                      [label("Sensitivity"), slider], [NSGridCell.emptyContentView, calibrate]])
+        (motionPopup, motionNote, motionGrid) = (mode, note, grid)
+        updateMotionChoices()
         grid.rowSpacing = 8
         grid.columnSpacing = 10
         grid.column(at: 0).xPlacement = .trailing
@@ -184,8 +194,36 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
             grid.topAnchor.constraint(equalTo: holder.topAnchor, constant: 14),
             grid.bottomAnchor.constraint(equalTo: holder.bottomAnchor, constant: -14),
             slider.widthAnchor.constraint(equalToConstant: 160),
+            note.widthAnchor.constraint(equalToConstant: 200),
         ])
         return holder
+    }
+
+    /// The open Game Controller popover's mode, its note and their grid.
+    private weak var motionPopup: NSPopUpButton?
+    private weak var motionNote: NSTextField?
+    private weak var motionGrid: NSGridView?
+
+    /// Tilt and steering only with a controller that senses motion, as SDL finds it, not by its
+    /// name: otherwise dimmed, with why below, as the Mac shows what can't be chosen now.
+    @objc private func updateMotionChoices() {
+        guard let mode = motionPopup, let note = motionNote, let grid = motionGrid else { return }
+        let pads = SDLGamepads.shared
+        let senses = !pads.sensing.isEmpty
+        for item in mode.itemArray {
+            guard let raw = item.representedObject as? String, let each = GamepadBridge.Motion(rawValue: raw) else { continue }
+            item.isEnabled = !each.needsSensing || senses
+        }
+        let chosen = mode.selectedItem.flatMap { $0.representedObject as? String }.flatMap(GamepadBridge.Motion.init) ?? .off
+        if chosen == .head || (chosen.needsSensing && senses) {
+            note.stringValue = chosen.help
+        } else if !senses {
+            note.stringValue = pads.ids.isEmpty ? "Connect a controller that senses motion for Phone Tilt and Steering."
+                : "This controller can't sense motion, which Phone Tilt and Steering need."
+        } else {
+            note.stringValue = ""
+        }
+        grid.row(at: 1).isHidden = note.stringValue.isEmpty
     }
 
     /// The controller's up when the player chose level, for this app.
@@ -200,6 +238,7 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
         guard let raw = sender.selectedItem?.representedObject as? String, let mode = GamepadBridge.Motion(rawValue: raw) else { return }
         UserDefaults.standard.set(mode.rawValue, forKey: motionKey)
         gamepads?.motion = mode
+        updateMotionChoices()
     }
 
     /// Which way the controls in use are for: the app's, except while they're being edited.
