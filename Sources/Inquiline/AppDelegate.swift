@@ -328,7 +328,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         if updater != nil {
             menu.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates(_:)), keyEquivalent: "").target = self
         }
+        menu.addItem(withTitle: "Sponsor Inquiline…", action: #selector(sponsor(_:)), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Quit Inquiline", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+    }
+
+    /// The author's GitHub Sponsors page, in the browser.
+    @objc private func sponsor(_ sender: Any?) {
+        NSWorkspace.shared.open(URL(string: "https://github.com/sponsors/mehmedian")!)
     }
 
     @objc private func reportProblem(_ sender: Any?) {
