@@ -162,7 +162,7 @@ final class DesktopWidgets {
         DispatchQueue.global().async {
             let awake = (try? AdbClient.shell("dumpsys power | grep -m1 mWakefulness="))?.contains("Awake") ?? true
             if !awake {
-                AndroidRuntime.shared.setScreenOn(true)
+                AndroidRuntime.shared.holdScreen("widget \(key)", true)
                 DispatchQueue.main.async { self.woke.insert(key) }
             }
             launch(on: display)
@@ -173,7 +173,7 @@ final class DesktopWidgets {
     /// what it started, as music, plays on.
     func tapDone(key: String) {
         guard woke.remove(key) != nil else { return }
-        DispatchQueue.global().async { AndroidRuntime.shared.setScreenOn(false) }
+        DispatchQueue.global().async { AndroidRuntime.shared.holdScreen("widget \(key)", false) }
     }
 
     // MARK: - Windows

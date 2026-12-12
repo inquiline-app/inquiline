@@ -78,6 +78,7 @@ final class AndroidRuntime {
                 DispatchQueue.global().async { self.followMacFreeSpace() }
                 watchPackages()
                 watchSleep()
+                watchAssistant()
                 NotificationBridge.shared.start()
                 return
             }
@@ -137,6 +138,7 @@ final class AndroidRuntime {
         DispatchQueue.global(qos: .utility).async { [self] in giveBackPermissions() }
         watchPackages()
         watchSleep()
+        watchAssistant()
         NotificationBridge.shared.start()
         AndroidFiles.watch()
         followMac()
@@ -690,16 +692,33 @@ final class AndroidRuntime {
 
     /// Android's own screen, the one no window shows: off, as a phone's screen with nobody
     /// using it, so Android sleeps when nothing holds it awake. Windows have screens of their
-    /// own, which keep Android awake while they're open.
-    func setScreenOn(_ on: Bool) {
+    /// own, which keep Android awake while they're open. It is on while anything needs it, as
+    /// a phone's is while someone uses it: Inquiline working in Android, a widget's tap, the
+    /// assistant listening (watchAssistant).
+    func holdScreen(_ holder: String, _ hold: Bool) {
+        screenLock.lock()
+        let wasOn = !screenHolders.isEmpty
+        if hold { screenHolders.insert(holder) } else { screenHolders.remove(holder) }
+        let on = !screenHolders.isEmpty
+        screenLock.unlock()
+        if on != wasOn { setScreenOn(on) }
+    }
+    private let screenLock = NSLock()
+    private var screenHolders = Set<String>()
+
+    private func setScreenOn(_ on: Bool) {
         guard isRunning else { return }
         _ = try? shell("input keyevent \(on ? "KEYCODE_WAKEUP" : "KEYCODE_SLEEP")")
     }
 
     /// After the last window closes, as pressing a phone's power button: Android lets itself
-    /// sleep again only as its screen turns off, so the screen turns on and off.
+    /// sleep again only as its screen turns off, so the screen turns on and off. Nothing holds
+    /// it on any more: the assistant was ended with the last window (endListeningAssistant).
     func pressPowerButton() {
         guard isRunning else { return }
+        screenLock.lock()
+        screenHolders.remove(Self.assistantHolder)
+        screenLock.unlock()
         _ = try? shell("input keyevent KEYCODE_WAKEUP; input keyevent KEYCODE_SLEEP")
     }
 
@@ -724,6 +743,52 @@ final class AndroidRuntime {
         thread.name = "inquiline.sleep-watch"
         thread.start()
     }
+
+
+    /// The assistant listening, as in Gemini Live, holds Android's main screen on, as a phone's
+    /// screen is while its assistant talks. Gemini hides Live's button over the app it was
+    /// opened on while the main screen is off and another screen on, as on a folded phone; with
+    /// the screen on it stays as it does on a phone. The helper hears it as the microphone
+    /// indicator does (AssistantWatch); the screen goes off again as it stops listening.
+    private func watchAssistant() {
+        // Only Inquiline itself, which holds the screen for all (holdScreen), not an app's window.
+        guard Bundle.main.object(forInfoDictionaryKey: AppShortcuts.packageKey) == nil else { return }
+        // The helper must be there first, as an update brings a new one.
+        NotificationBridge.shared.withAgent { [self] in startAssistantWatch() }
+    }
+
+    private func startAssistantWatch() {
+        guard assistantWatch < 0 else { return }
+        let set = (try? shell("settings get secure voice_interaction_service"))?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let package = set.isEmpty || set == "null" ? Self.assistantApps[0].package : String(set.split(separator: "/")[0])
+        let agent = NotificationBridge.agent
+        guard let socket = try? AdbClient.open("shell,raw:su 1000 sh -c 'CLASSPATH=$(pm path \(agent) | cut -d: -f2) "
+                                               + "exec app_process / \(agent).AssistantWatch \(package)'")
+        else { return }
+        assistantWatch = socket
+        let thread = Thread { [self] in
+            var buffer = [UInt8](repeating: 0, count: 256)
+            var line = ""
+            while true {
+                let count = recv(socket, &buffer, buffer.count, 0)
+                guard count > 0 else { break }
+                line += String(decoding: buffer[0..<count], as: UTF8.self)
+                while let end = line.firstIndex(of: "\n") {
+                    let word = line[..<end].trimmingCharacters(in: .whitespacesAndNewlines)
+                    line.removeSubrange(...end)
+                    if word == "listening" || word == "quiet" { holdScreen(Self.assistantHolder, word == "listening") }
+                }
+            }
+            holdScreen(Self.assistantHolder, false)
+            close(socket)
+            assistantWatch = -1
+        }
+        thread.name = "inquiline.assistant-watch"
+        thread.start()
+    }
+    private var assistantWatch: Int32 = -1
+    private static let assistantHolder = "assistant"
 
 
     // MARK: - Storage

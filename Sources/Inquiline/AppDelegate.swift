@@ -545,7 +545,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         launchQueue.async { [self] in
             // Like someone using the phone: its screen is on while Inquiline works in it.
             AndroidRuntime.wake()
-            AndroidRuntime.shared.setScreenOn(true)
+            AndroidRuntime.shared.holdScreen("work", true)
             var failed: Error?
             do { try work() } catch { failed = error }
             let seconds = Int(Date().timeIntervalSince(start))
@@ -559,7 +559,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
                 if busy == 0 {
                     status = nil
                     // Its screen goes off, and Android sleeps when nothing holds it awake.
-                    launchQueue.async { AndroidRuntime.shared.setScreenOn(false) }
+                    launchQueue.async { AndroidRuntime.shared.holdScreen("work", false) }
                 }
                 if detail != nil {
                     progress?.close()
