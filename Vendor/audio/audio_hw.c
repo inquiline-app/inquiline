@@ -338,6 +338,11 @@ static uint64_t sink_close(struct sink *sink)
     struct timespec when;
     sink_position(sink, &frames, &when);
     pthread_mutex_lock(&sink->lock);
+    /* What was written and not yet heard is dropped with the sink, as a phone's standby drops
+     * it: it counts as played, as Android counts it written. Counted as still to come, each
+     * pause or seek would leave the position that much behind for good, and players would
+     * show their pictures that much later than the sound. */
+    if (frames < sink->received) frames = sink->received;
     last_hold = sink->hold;
     sink->running = false;
     pthread_cond_broadcast(&sink->changed);

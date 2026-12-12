@@ -896,7 +896,9 @@ final class AndroidRuntime {
     /// 53: an app's screen turning keeps its animation when Android's main screen turns too.
     /// 54: the sound driver drops sound left waiting for a card that started late, as goldfish's
     /// does, so sound starts and stops about 200 ms sooner after play and pause.
-    private static let diskRevision = 54
+    /// 55: the sound driver counts sound dropped at a pause or seek as played, as Android counts
+    /// it written, so players don't show pictures later after each one.
+    private static let diskRevision = 55
 
     private var builtInScreen: ScrcpySession.Screen { ScrcpySession.Resolution.forThisMac.screen(landscape: false) }
     /// The VM's memory map fits the 36-bit (64 GB) address space Apple's M1 and M2 give a VM:
