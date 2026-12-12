@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds WebRTC for the phone remote (PhoneRemote): libdatachannel (MPL 2.0) with its libjuice,
+# Builds WebRTC for the phone remote (PhoneRemote), and the TLS KDE Connect speaks (KDEConnect): libdatachannel (MPL 2.0) with its libjuice,
 # usrsctp and libSRTP, over mbedTLS (Apache 2.0), all static, into .build/webrtc, which
 # Package.swift links. The data channel carries a phone's input over UDP and drops a late
 # packet rather than holding the ones after it; media (libSRTP) carries a window's picture to
@@ -20,6 +20,10 @@ mkdir -p "$SRC"
 rm -rf "$OUT" "$SRC/mbedtls/build" "$SRC/libdatachannel/build"
 # WebRTC's DTLS negotiates SRTP even for data alone; mbedTLS leaves it out by default.
 python3 "$SRC/mbedtls/scripts/config.py" -f "$SRC/mbedtls/include/mbedtls/mbedtls_config.h" set MBEDTLS_SSL_DTLS_SRTP
+# KDE Connect's TLS (KDEConnect) runs on its own threads beside the phone remote's, and TLS 1.3
+# shares PSA's state between them, which then needs mbedTLS's locks.
+python3 "$SRC/mbedtls/scripts/config.py" -f "$SRC/mbedtls/include/mbedtls/mbedtls_config.h" set MBEDTLS_THREADING_C
+python3 "$SRC/mbedtls/scripts/config.py" -f "$SRC/mbedtls/include/mbedtls/mbedtls_config.h" set MBEDTLS_THREADING_PTHREAD
 cmake -S "$SRC/mbedtls" -B "$SRC/mbedtls/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
     -DENABLE_PROGRAMS=OFF -DENABLE_TESTING=OFF -DUSE_SHARED_MBEDTLS_LIBRARY=OFF -DCMAKE_INSTALL_PREFIX="$OUT" >/dev/null
 cmake --build "$SRC/mbedtls/build" >/dev/null

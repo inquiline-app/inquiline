@@ -16,6 +16,12 @@ let package = Package(
             path: "Sources/CDataChannel",
             cSettings: [.headerSearchPath("../../.build/webrtc/include")]
         ),
+        // KDE Connect's TLS (KDEConnect) on the mbedTLS above.
+        .target(
+            name: "CKDETLS",
+            path: "Sources/CKDETLS",
+            cSettings: [.headerSearchPath("../../.build/webrtc/include")]
+        ),
         // Game controllers: SDL 3, static, only its controller parts, built by Scripts/build-sdl.sh
         // into .build/sdl.
         .target(
@@ -26,7 +32,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "Inquiline",
-            dependencies: [.product(name: "Sparkle", package: "Sparkle"), "CDataChannel", "CSDL"],
+            dependencies: [.product(name: "Sparkle", package: "Sparkle"), "CDataChannel", "CKDETLS", "CSDL"],
             path: "Sources/Inquiline",
             swiftSettings: [.unsafeFlags(["-Xcc", "-I\(Context.packageDirectory)/.build/webrtc/include",
                                            "-Xcc", "-I\(Context.packageDirectory)/.build/sdl/include"])],

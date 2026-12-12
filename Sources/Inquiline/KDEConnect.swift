@@ -1,3 +1,4 @@
+import CKDETLS
 import Foundation
 import Security
 
@@ -11,8 +12,9 @@ import Security
 /// Inquiline reaches Android's KDE Connect over a Unix socket the engine forwards to its TCP
 /// port 1716, as it does adb's. Whoever opens the TCP connection is the TLS server in KDE
 /// Connect, so after the plain identity line the Mac answers the handshake as the server
-/// (SecureTransport, which can take either side on any socket), with a certificate whose common
-/// name is its device id. Android's certificate is pinned: the one KDE Connect keeps in Android.
+/// (mbedTLS, which the app carries for the phone remote and which takes either side on any
+/// socket), with a certificate whose common name is its device id. Android's certificate is
+/// pinned: the one KDE Connect keeps in Android.
 final class KDEConnect {
     static let shared = KDEConnect()
 
@@ -166,55 +168,81 @@ final class KDEConnect {
     // MARK: - The Mac's identity
 
     /// The Mac as a KDE Connect device: an id, and an EC P-256 key with a self-signed certificate
-    /// whose common name is the id, as KDE Connect makes its own. Kept in the login Keychain.
+    /// whose common name is the id, as KDE Connect makes its own. The key is kept in the login
+    /// Keychain, the certificate beside Android's disk.
     struct Identity {
         let id: String
-        let identity: SecIdentity
         let certificate: Data
+        /// The key as SEC1 DER, which mbedTLS reads.
+        let key: Data
 
-        /// The certificate is a file beside Android's disk; its key stays in the Keychain.
         private static var file: URL { AndroidRuntime.shared.kdeConnectCertificate }
+        private static let keyService = "Inquiline KDE Connect key"
 
         static func load() throws -> Identity {
-            if let der = try? Data(contentsOf: file), let found = identity(der) { return found }
-            // None yet, or its key is gone: a new one, with no older key left behind.
+            let der = try? Data(contentsOf: file)
+            let id = der.flatMap(commonName)
+            if let der, let id, let raw = storedKey(id), let key = sec1(raw) {
+                return Identity(id: id, certificate: der, key: key)
+            }
+            // None yet, or its key is gone: a new key, under the same id if there is one, with
+            // no older key left behind (also the Keychain key older versions kept).
             let stale: [CFString: Any] = [kSecClass: kSecClassKey, kSecAttrLabel: KDEConnect.label]
             while SecItemDelete(stale as CFDictionary) == errSecSuccess {}
-            let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+            let old: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: keyService]
+            while SecItemDelete(old as CFDictionary) == errSecSuccess {}
+            let newID = id ?? UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
             var error: Unmanaged<CFError>?
-            let attributes: [CFString: Any] = [
-                kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom,
-                kSecAttrKeySizeInBits: 256,
-                kSecAttrLabel: KDEConnect.label,
-                kSecPrivateKeyAttrs: [kSecAttrIsPermanent: true, kSecAttrLabel: KDEConnect.label],
-            ]
-            guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, &error),
-                  let publicKey = SecKeyCopyPublicKey(key),
+            let attributes: [CFString: Any] = [kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeySizeInBits: 256]
+            guard let signer = SecKeyCreateRandomKey(attributes as CFDictionary, &error),
+                  let raw = SecKeyCopyExternalRepresentation(signer, &error) as Data?,
+                  let publicKey = SecKeyCopyPublicKey(signer),
                   let point = SecKeyCopyExternalRepresentation(publicKey, &error) as Data?,
-                  let der = Certificate.make(id: id, publicKey: point, signer: key)
+                  let made = Certificate.make(id: newID, publicKey: point, signer: signer),
+                  let key = sec1(raw)
             else { throw RuntimeError("Could not make this Mac's notification certificate.") }
-            try der.write(to: file, options: .atomic)
-            guard let made = identity(der) else {
-                throw RuntimeError("Could not use this Mac's notification certificate.")
+            let item: [CFString: Any] = [
+                kSecClass: kSecClassGenericPassword, kSecAttrService: keyService, kSecAttrAccount: newID,
+                kSecAttrLabel: KDEConnect.label, kSecValueData: raw,
+            ]
+            guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else {
+                throw RuntimeError("Could not keep this Mac's notification key.")
             }
-            return made
+            try made.write(to: file, options: .atomic)
+            return Identity(id: newID, certificate: made, key: key)
         }
 
-        /// The identity the certificate and its key in the Keychain make; only for a certificate
-        /// whose common name is a KDE Connect device id.
-        private static func identity(_ der: Data) -> Identity? {
+        /// The certificate's common name, if it's a KDE Connect device id.
+        private static func commonName(_ der: Data) -> String? {
             guard let certificate = SecCertificateCreateWithData(nil, der as CFData) else { return nil }
             var name: CFString?
             SecCertificateCopyCommonName(certificate, &name)
             guard let id = name as String?, id.range(of: "^[a-f0-9]{32}$", options: .regularExpression) != nil
             else { return nil }
-            var identity: SecIdentity?
-            let status = SecIdentityCreateWithCertificate(nil, certificate, &identity)
-            guard status == errSecSuccess, let identity else {
-                AppLog.write("KDE Connect identity: no key for the certificate (\(status))")
-                return nil
-            }
-            return Identity(id: id, identity: identity, certificate: der)
+            return id
+        }
+
+        /// The key for `id`: 04 || X || Y || D, as Security writes a P-256 private key.
+        private static func storedKey(_ id: String) -> Data? {
+            let query: [CFString: Any] = [
+                kSecClass: kSecClassGenericPassword, kSecAttrService: keyService, kSecAttrAccount: id,
+                kSecReturnData: true,
+            ]
+            var found: CFTypeRef?
+            guard SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess else { return nil }
+            return found as? Data
+        }
+
+        /// Security's raw P-256 private key as SEC1 DER: version 1, D, the curve, the point.
+        private static func sec1(_ raw: Data) -> Data? {
+            guard raw.count == 97, raw.first == 4 else { return nil }
+            let point = raw.prefix(65), secret = raw.suffix(32)
+            var der = Data([0x30, 0x77, 0x02, 0x01, 0x01, 0x04, 0x20])
+            der += secret
+            der += Data([0xA0, 0x0A, 0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07])
+            der += Data([0xA1, 0x44, 0x03, 0x42, 0x00])
+            der += point
+            return der
         }
     }
 
@@ -222,21 +250,14 @@ final class KDEConnect {
 
     /// One TLS connection with Android's KDE Connect, newline-separated JSON packets.
     final class Link {
-        private let fd: Int32
-        private let context: SSLContext
-        private let sending = NSLock()
-        private var box: UnsafeMutablePointer<Int32>
+        private let tls: OpaquePointer
 
-        private init(fd: Int32, context: SSLContext, box: UnsafeMutablePointer<Int32>) {
-            self.fd = fd
-            self.context = context
-            self.box = box
+        private init(tls: OpaquePointer) {
+            self.tls = tls
         }
 
         deinit {
-            SSLClose(context)
-            close(fd)
-            box.deallocate()
+            kde_tls_close(tls)
         }
 
         fileprivate static func open(socket path: URL, me: Identity, android: Android) throws -> Link {
@@ -275,69 +296,24 @@ final class KDEConnect {
 
         /// TLS on a connected socket, pinned to Android's certificate: as the server on the
         /// main connection, which Inquiline opens, and as the client on a payload's, which
-        /// Android listens for (KDE Connect's LanLink).
+        /// Android listens for (KDE Connect's LanLink). The socket is the link's from here.
         fileprivate static func secure(fd: Int32, me: Identity, android: Android, server: Bool) throws -> Link {
-            let box = UnsafeMutablePointer<Int32>.allocate(capacity: 1)
-            box.pointee = fd
-            guard let context = SSLCreateContext(nil, server ? .serverSide : .clientSide, .streamType) else {
-                close(fd)
-                box.deallocate()
-                throw RuntimeError("No TLS for notifications.")
+            var error = [CChar](repeating: 0, count: 256)
+            let tls = me.certificate.withUnsafeBytes { mine in
+                me.key.withUnsafeBytes { key in
+                    android.certificate.withUnsafeBytes { peer in
+                        kde_tls_open(fd, server ? 1 : 0,
+                                     mine.bindMemory(to: UInt8.self).baseAddress, mine.count,
+                                     key.bindMemory(to: UInt8.self).baseAddress, key.count,
+                                     peer.bindMemory(to: UInt8.self).baseAddress, peer.count,
+                                     &error, error.count)
+                    }
+                }
             }
-            let link = Link(fd: fd, context: context, box: box)
-            SSLSetIOFuncs(context, { connection, data, length in
-                let fd = connection.assumingMemoryBound(to: Int32.self).pointee
-                let wanted = length.pointee
-                var done = 0
-                while done < wanted {
-                    let got = Darwin.read(fd, data.advanced(by: done), wanted - done)
-                    if got <= 0 {
-                        length.pointee = done
-                        return got == 0 ? errSSLClosedGraceful : errSSLClosedAbort
-                    }
-                    done += got
-                }
-                return noErr
-            }, { connection, data, length in
-                let fd = connection.assumingMemoryBound(to: Int32.self).pointee
-                let wanted = length.pointee
-                var done = 0
-                while done < wanted {
-                    let sent = Darwin.write(fd, data.advanced(by: done), wanted - done)
-                    if sent <= 0 {
-                        length.pointee = done
-                        return errSSLClosedAbort
-                    }
-                    done += sent
-                }
-                return noErr
-            })
-            SSLSetConnection(context, UnsafeRawPointer(box))
-            SSLSetCertificate(context, [me.identity] as CFArray)
-            SSLSetProtocolVersionMin(context, .tlsProtocol12)
-            SSLSetProtocolVersionMax(context, .tlsProtocol12)
-            if server {
-                SSLSetClientSideAuthenticate(context, .alwaysAuthenticate)
-                SSLSetSessionOption(context, .breakOnClientAuth, true)
-            } else {
-                SSLSetSessionOption(context, .breakOnServerAuth, true)
+            guard let tls else {
+                throw RuntimeError("The notifications connection's TLS failed (\(String(cString: error))).")
             }
-            var status: OSStatus
-            repeat {
-                status = SSLHandshake(context)
-                if status == errSSLPeerAuthCompleted {
-                    // Android's own certificate, the one KDE Connect keeps, and no other.
-                    var trust: SecTrust?
-                    SSLCopyPeerTrust(context, &trust)
-                    let chain = trust.flatMap { SecTrustCopyCertificateChain($0) as? [SecCertificate] } ?? []
-                    guard let peer = chain.first, SecCertificateCopyData(peer) as Data == android.certificate else {
-                        throw RuntimeError("Android's KDE Connect showed another certificate.")
-                    }
-                    status = errSSLWouldBlock
-                }
-            } while status == errSSLWouldBlock
-            guard status == noErr else { throw RuntimeError("The notifications connection's TLS failed (\(status)).") }
-            return link
+            return Link(tls: tls)
         }
 
         /// A packet's payload, as album art: Android listens on `port` until it's fetched,
@@ -352,10 +328,9 @@ final class KDEConnect {
             var data = Data()
             var chunk = [UInt8](repeating: 0, count: 64 * 1024)
             while data.count < limit {
-                var count = 0
-                let status = SSLRead(context, &chunk, min(chunk.count, limit - data.count), &count)
-                if count > 0 { data.append(contentsOf: chunk[..<count]) }
-                if status != noErr && status != errSSLWouldBlock { break }
+                let count = kde_tls_read(tls, &chunk, min(chunk.count, limit - data.count))
+                guard count > 0 else { break }
+                data.append(contentsOf: chunk[..<count])
             }
             return data
         }
@@ -390,11 +365,8 @@ final class KDEConnect {
 
         func send(_ type: String, _ body: [String: Any]) {
             let data = Self.packet(type, body)
-            sending.lock()
-            defer { sending.unlock() }
             data.withUnsafeBytes { raw in
-                var written = 0
-                _ = SSLWrite(context, raw.baseAddress, raw.count, &written)
+                _ = kde_tls_write(tls, raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
             }
         }
 
@@ -403,9 +375,9 @@ final class KDEConnect {
             var buffer = Data()
             var chunk = [UInt8](repeating: 0, count: 16 * 1024)
             while true {
-                var count = 0
-                let status = SSLRead(context, &chunk, chunk.count, &count)
-                if count > 0 { buffer.append(contentsOf: chunk[..<count]) }
+                let count = kde_tls_read(tls, &chunk, chunk.count)
+                guard count > 0 else { return }
+                buffer.append(contentsOf: chunk[..<count])
                 while let end = buffer.firstIndex(of: 10) {
                     let line = buffer[buffer.startIndex..<end]
                     buffer.removeSubrange(buffer.startIndex...end)
@@ -420,7 +392,6 @@ final class KDEConnect {
                     }
                     handle(type, body)
                 }
-                if status != noErr && status != errSSLWouldBlock { return }
             }
         }
     }
