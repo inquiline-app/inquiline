@@ -1,8 +1,7 @@
 import AppKit
 import IOKit
 
-/// The app's performance at a glance, in its settings' Performance section, which a click on the
-/// frame rate in the toolbar opens: frames a second over the last half minute, and how much of
+/// The app's performance at a glance, in a popover a click on the frame rate in the toolbar opens: frames a second over the last half minute, and how much of
 /// the Mac's CPU and GPU, and of Android's memory, are in use now. Nothing it needs asks for a
 /// permission.
 final class PerformanceMonitor: NSViewController {
@@ -25,13 +24,15 @@ final class PerformanceMonitor: NSViewController {
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
+        // The popover's margins, as the settings' own.
+        stack.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 16, right: 16)
         for view in [graph, cpu.row, gpu.row, memory.row] {
-            view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            view.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -32).isActive = true
         }
         view = stack
     }
 
-    /// Whether it shows now: its section open, in settings open.
+    /// Whether it shows now, its popover open.
     var isShown: Bool {
         isViewLoaded && view.window?.isVisible == true && !view.isHiddenOrHasHiddenAncestor
     }

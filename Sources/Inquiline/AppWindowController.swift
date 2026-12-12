@@ -702,7 +702,6 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
             let button = NSButton(image: NSImage(systemSymbolName: "gearshape", accessibilityDescription: "App Settings")!,
                                   target: self, action: #selector(showSettings(_:)))
             button.bezelStyle = .toolbar
-            settingsButton = button
             item.view = button
             return item
         }
@@ -792,16 +791,24 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
     private var androidMemory: (used: Double, total: Double)?
     private var askingMemory = false
 
-    /// The frame rate's click: the settings, with their Performance section open.
+    /// The frame rate's click: how the app runs, in a popover of its own below it, which stays
+    /// while the app is used, until the frame rate is clicked again.
     @objc private func showMonitor(_ sender: Any?) {
-        UserDefaults.standard.set(true, forKey: AppSettingsView.monitorKey)
-        if let settings = settingsView, settings.window?.isVisible == true {
-            settings.openMonitor()
-            settings.window?.makeKeyAndOrderFront(nil)
-        } else if let button = settingsButton {
-            showSettings(button)
-        }
+        if let open = monitorPopover, open.isShown { return open.close() }
+        let monitor = PerformanceMonitor()
+        let popover = NSPopover()
+        popover.behavior = .applicationDefined
+        popover.contentViewController = monitor
+        // As wide as the settings.
+        monitor.view.widthAnchor.constraint(equalToConstant: 270).isActive = true
+        self.monitor = monitor
+        monitorPopover = popover
+        present(popover, relativeTo: fpsLabel.bounds, of: fpsLabel, preferredEdge: fpsLabel.isFlipped ? .maxY : .minY)
+        // At once, not at the next second.
+        updateMonitor(fps: nil, cores: 0)
     }
+
+    private var monitorPopover: NSPopover?
 
     /// Each second; the monitor shows it while it's open. Android's memory is asked of it then
     /// only, every other second, off the main queue.
@@ -1227,12 +1234,9 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
 
     /// The app's settings, sized to what is open in them as sections open and close.
     private func settingsController(resize: @escaping (NSSize) -> Void) -> NSViewController {
-        let monitor = PerformanceMonitor()
-        let settings = AppSettingsView(package: package, label: window.title, snapshot: settingsSnapshot, monitor: monitor,
+        let settings = AppSettingsView(package: package, label: window.title, snapshot: settingsSnapshot,
                                        windowOptions: windowOptions)
-        self.monitor = monitor
         settingsView = settings
-        settings.monitorOpened = { [weak self] in self?.updateMonitor(fps: nil, cores: 0) }
         settings.loaded = { [weak self] in self?.settingsSnapshot = $0 }
         settings.clearCache = { [weak self] in self?.settingsPanel?.close(); self?.clearCache() }
         settings.clearData = { [weak self] in self?.settingsPanel?.close(); self?.clearData() }
@@ -1243,7 +1247,6 @@ final class AppWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate, 
     }
 
     private weak var settingsView: AppSettingsView?
-    private weak var settingsButton: NSButton?
 
     /// Dragged away from its button, as a Mac's own popovers can be, the settings stay as a small
     /// window of their own, in front of the app.
@@ -1623,24 +1626,14 @@ private final class AppSettingsView: NSView {
     /// A fresh snapshot, for the next time the settings open.
     var loaded: ((Snapshot) -> Void)?
 
-    /// Whether the Performance section is open, as last left.
-    static let monitorKey = "AppSettingsMonitorOpen"
-    private let monitor: PerformanceMonitor
-    private let monitorRows = NSStackView()
-    private let monitorTriangle: NSButton
-    /// Called as the Performance section opens, for it to show at once.
-    var monitorOpened: (() -> Void)?
-
     /// The Window section's switches, each with what it changes.
     private let windowRows = NSStackView()
     private var windowSwitches: [(NSSwitch, () -> Bool, (Bool) -> Void)] = []
 
-    init(package: String, label: String, snapshot: Snapshot?, monitor: PerformanceMonitor,
+    init(package: String, label: String, snapshot: Snapshot?,
          windowOptions: [(title: String, isOn: () -> Bool, change: (Bool) -> Void)]) {
         self.package = package
         self.label = label
-        self.monitor = monitor
-        monitorTriangle = NSButton(title: "", target: nil, action: nil)
         super.init(frame: .zero)
         // Until Android answers, nothing to switch.
         notifications.target = self
@@ -1648,7 +1641,7 @@ private final class AppSettingsView: NSView {
         notifications.isEnabled = false
 
         // Permissions, notifications first: the one most often changed.
-        for rows in [monitorRows, windowRows, permissionRows, adRows, dataRows, widgetRows] {
+        for rows in [windowRows, permissionRows, adRows, dataRows, widgetRows] {
             rows.orientation = .vertical
             rows.alignment = .leading
             rows.spacing = 10
@@ -1688,16 +1681,6 @@ private final class AppSettingsView: NSView {
         resetCounts.isHidden = true
         adRows.addArrangedSubview(countRows)
         adRows.addArrangedSubview(resetCounts)
-        // How the app runs, first, as the frame rate's click opens it.
-        monitorRows.addArrangedSubview(monitor.view)
-        let monitorHeader = Self.header("Performance", rows: monitorRows, trailing: nil, triangle: monitorTriangle) { [weak self] open in
-            UserDefaults.standard.set(open, forKey: Self.monitorKey)
-            if open { self?.monitorOpened?() }
-        }
-        if UserDefaults.standard.bool(forKey: Self.monitorKey) {
-            monitorTriangle.state = .on
-            monitorRows.isHidden = false
-        }
         // How the window behaves: as on top, its bar hidden, quiet behind others.
         for option in windowOptions {
             let toggle = NSSwitch()
@@ -1737,7 +1720,7 @@ private final class AppSettingsView: NSView {
         let widgetsHeader = Self.header("Widgets", rows: widgetRows, trailing: nil)
         widgetsHeader.isHidden = true
         self.widgetsHeader = widgetsHeader
-        let stack = NSStackView(views: [monitorHeader, monitorRows, windowHeader, windowRows, permissionsHeader, permissionRows, adsHeader, adRows, widgetsHeader, widgetRows,
+        let stack = NSStackView(views: [windowHeader, windowRows, permissionsHeader, permissionRows, adsHeader, adRows, widgetsHeader, widgetRows,
                                         dataHeader, dataRows])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -1752,14 +1735,13 @@ private final class AppSettingsView: NSView {
             stack.bottomAnchor.constraint(equalTo: bottomAnchor),
             widthAnchor.constraint(equalToConstant: 270),
         ]
-        for view in [monitorHeader, monitorRows, windowHeader, windowRows, permissionsHeader, permissionRows, adsHeader, adRows,
+        for view in [windowHeader, windowRows, permissionsHeader, permissionRows, adsHeader, adRows,
                      widgetsHeader, widgetRows, dataHeader, dataRows] {
             constraints.append(view.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -32))
         }
         for view in [level, names, levelText, countRows] as [NSView] {
             constraints.append(view.widthAnchor.constraint(equalTo: adRows.widthAnchor, constant: -18))
         }
-        constraints.append(monitor.view.widthAnchor.constraint(equalTo: monitorRows.widthAnchor, constant: -18))
         for row in windowRows.arrangedSubviews {
             constraints.append(row.widthAnchor.constraint(equalTo: windowRows.widthAnchor, constant: -18))
         }
@@ -1814,23 +1796,15 @@ private final class AppSettingsView: NSView {
         for (toggle, isOn, _) in windowSwitches { toggle.state = isOn() ? .on : .off }
     }
 
-    /// Opens the Performance section, for the frame rate's click.
-    func openMonitor() {
-        guard monitorTriangle.state == .off else { return }
-        (objc_getAssociatedObject(monitorTriangle, "toggle") as? SectionToggle)?.labelClicked()
-    }
-
     /// A section's title with the triangle that shows or hides its rows, as in a Mac's own lists.
-    private static func header(_ title: String, rows: NSStackView, trailing: NSView?,
-                               triangle: NSButton = NSButton(title: "", target: nil, action: nil),
-                               changed: ((Bool) -> Void)? = nil) -> NSStackView {
+    private static func header(_ title: String, rows: NSStackView, trailing: NSView?) -> NSStackView {
+        let triangle = NSButton(title: "", target: nil, action: nil)
         triangle.bezelStyle = .disclosure
         triangle.setButtonType(.pushOnPushOff)
         triangle.state = .off
         let toggle = SectionToggle(rows: rows, triangle: triangle)
-        toggle.changed = { [weak rows, weak triangle] in
+        toggle.changed = { [weak rows] in
             (rows?.superview?.superview as? AppSettingsView)?.fitToContent()
-            changed?(triangle?.state == .on)
         }
         triangle.target = toggle
         triangle.action = #selector(SectionToggle.toggle)
