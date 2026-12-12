@@ -3,6 +3,18 @@
     <channel>
         <title>Inquiline</title>
         <item>
+            <title>Inquiline 0.16.0</title>
+            <pubDate>Sat, 12 Dec 2026 15:35:13 +0000</pubDate>
+            <sparkle:version>31</sparkle:version>
+            <sparkle:shortVersionString>0.16.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:releaseNotesLink>https://github.com/inquiline-app/inquiline/releases/tag/v0.16.0</sparkle:releaseNotesLink>
+            <enclosure url="https://github.com/inquiline-app/inquiline/releases/download/v0.16.0/Inquiline-0.16.0-arm64.dmg" sparkle:edSignature="NxxEusZb+1moY3TH0aRk/U5xcopDF6Na01lEQPrsWYKwiA5snv3URLwEF2JGtG/rsh9KdYfguwS+NQ5pZgJ/DQ==" length="549627061" type="application/octet-stream"/>
+            <sparkle:deltas>
+                <enclosure url="https://github.com/inquiline-app/inquiline/releases/download/v0.16.0/Inquiline31-30.delta" sparkle:deltaFrom="30" sparkle:edSignature="oNMNo12o/+QyRjOw7CVuCUxpyDAa3h5KwttiC3qlBNQ/F9umjfVWNJIr8I+fpA7kUTRWicbIfXHelyFP2gFeCQ==" length="469134" type="application/octet-stream"/>
+            </sparkle:deltas>
+        </item>
+        <item>
             <title>Inquiline 0.15.0</title>
             <pubDate>Sat, 12 Dec 2026 08:17:05 +0000</pubDate>
             <sparkle:version>30</sparkle:version>
